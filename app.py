@@ -5,7 +5,7 @@ from contextlib import asynccontextmanager
 from urllib.parse import urlparse
 from fastapi import BackgroundTasks, Depends, FastAPI, Header, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 import crawler, llm, store
@@ -112,6 +112,7 @@ async def build(bot_id, url, max_pages, deep=False):
         )
         if not pages:
             raise RuntimeError("No readable content found (try USE_PLAYWRIGHT=1)")
+        store.save_crawled_pages(bot_id, pages)
         upd(status="indexing")
         await store.index_pages(bot_id, pages)
         bot = store.get_bot(bot_id) or {}
@@ -214,6 +215,24 @@ def stop_crawl(bot_id: str):
 def delete_bot(bot_id: str):
     store.delete_bot(bot_id)
     return {"ok": True}
+
+@app.get("/api/bots/{bot_id}/export", dependencies=[Depends(require_admin)])
+def export_bot_data(bot_id: str, format: str = "jsonl"):
+    bot = get_bot(bot_id)
+    pages = store.load_crawled_pages(bot_id)
+    stem = (bot.get("db_file") or bot_id).removesuffix(".db")
+    fmt = format.lower()
+    if fmt == "md":
+        body = "\n\n---\n\n".join(f"# {p.get('title') or p.get('url')}\nSource: {p.get('url')}\n\n{p.get('text','')}" for p in pages)
+        return Response(body, media_type="text/markdown; charset=utf-8",
+                        headers={"Content-Disposition": f'attachment; filename="{stem}_crawled.md"'})
+    if fmt == "json":
+        payload = json.dumps({"bot": bot, "pages": pages}, ensure_ascii=False, indent=2)
+        return Response(payload, media_type="application/json; charset=utf-8",
+                        headers={"Content-Disposition": f'attachment; filename="{stem}_crawled.json"'})
+    body = "".join(json.dumps(p, ensure_ascii=False) + "\n" for p in pages)
+    return Response(body, media_type="application/x-ndjson; charset=utf-8",
+                    headers={"Content-Disposition": f'attachment; filename="{stem}_crawled.jsonl"'})
 
 @app.get("/api/bots/{bot_id}/docs", dependencies=[Depends(require_admin)])
 def list_docs(bot_id: str):

@@ -218,6 +218,7 @@ function renderPipe(){
   d.replaceChildren(el('strong','',label),document.createTextNode(sub[i]))});
  const st=$('#state');if(st){st.textContent=b.status==='error'?(b.error||'Failed'):'';st.className=b.status==='error'?'err':'muted'}
  const rf=$('#refresh');if(rf)rf.disabled=busy(b);
+ const ex=$('#exportBtn');if(ex)ex.disabled=busy(b);
  const sp=$('#stopBtn');if(sp)sp.style.display=b.status==='crawling'?'inline-block':'none';
  const tb=$('#tabs'),bd=$('#body');
  if(b.status==='ready'&&tb&&!tb.dataset.on){tb.dataset.on=1;tabs()}
@@ -228,18 +229,32 @@ function render(){
  const h=el('div');h.style.cssText='display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;align-items:center';
  const title=el('div');const hh=el('h2','',b.name||b.url.replace(/^https?:\/\//,''));hh.style.overflowWrap='anywhere';
  const limitTxt=b.max_pages===0?'Unlimited pages':`Max ${b.max_pages||40} pages`;
- title.append(hh,el('small','muted',`${b.url} · ${b.deep?'Deep · ':''}${limitTxt} · rags/${b.db_file||b.id+'.db'}`));
- const acts=el('div');acts.style.cssText='display:flex;gap:6px';
+ const filesTxt=b.pages_file?`rags/${b.db_file} + rags/${b.pages_file}`:`rags/${b.db_file||b.id+'.db'}`;
+ title.append(hh,el('small','muted',`${b.url} · ${b.deep?'Deep · ':''}${limitTxt} · ${filesTxt}`));
+ const acts=el('div');acts.style.cssText='display:flex;gap:6px;flex-wrap:wrap';
  const sp=el('button','btn sec sm','Stop & index');sp.id='stopBtn';sp.style.display=b.status==='crawling'?'inline-block':'none';
  sp.onclick=async()=>{sp.disabled=true;await api(`/api/bots/${b.id}/stop`,{method:'POST'})};
+ const ex=el('button','btn sec sm','Export data');ex.id='exportBtn';ex.disabled=busy(b);
+ ex.onclick=()=>downloadExport(b,'jsonl');
  const rf=el('button','btn sec sm','Re-read site');rf.id='refresh';rf.disabled=busy(b);
  const dl=el('button','btn sec sm','Delete');
  rf.onclick=async()=>{await api(`/api/bots/${b.id}/refresh`,{method:'POST'});hist=[];if($('#tabs'))delete $('#tabs').dataset.on;$('#tabs')?.replaceChildren();$('#body')?.replaceChildren();load()};
  dl.onclick=async()=>{if(confirm('Delete this chatbot and its data?')){await api('/api/bots/'+b.id,{method:'DELETE'});document.querySelectorAll('[data-rag-widget]').forEach(n=>n.remove());cur=null;load()}};
- acts.append(sp,rf,dl);h.append(title,acts);
+ acts.append(sp,ex,rf,dl);h.append(title,acts);
  const pipe=el('div','pipe');pipe.id='pipe';pipe.append(el('div'),el('div'),el('div'));
  const st=el('p','muted');st.id='state';const tb=el('div','tabs');tb.id='tabs';tb.setAttribute('role','tablist');
  const body=el('div');body.id='body';D.append(h,pipe,st,tb,body);renderPipe();
+}
+async function downloadExport(b,fmt){
+ const headers=adminKey?{'X-Admin-Key':adminKey}:{};
+ const r=await fetch(`/api/bots/${b.id}/export?format=${fmt}`,{headers});
+ if(!r.ok){alert('Export failed: HTTP '+r.status);return}
+ const blob=await r.blob();
+ const url=URL.createObjectURL(blob);
+ const a=document.createElement('a');a.href=url;
+ const stem=(b.db_file||b.id).replace(/\.db$/,'');
+ a.download=`${stem}_crawled.${fmt}`;a.click();
+ setTimeout(()=>URL.revokeObjectURL(url),1000);
 }
 function tabs(){
  const T=$('#tabs');T.replaceChildren();
@@ -330,6 +345,11 @@ async function docs(){
  const b=curBot(),B=$('#body');B.replaceChildren(el('p','muted','Loading…'));
  const items=await api(`/api/bots/${b.id}/docs`).catch(()=>[]);B.replaceChildren();
  const f=el('form');f.style.marginBottom='16px';
+ const expRow=el('div','row');expRow.style.margin='0 0 12px 0';
+ [['jsonl','Download JSONL'],['md','Download Markdown'],['json','Download JSON']].forEach(([fmt,lbl])=>{
+  const eb=el('button','btn sec sm',lbl);eb.type='button';eb.onclick=()=>downloadExport(b,fmt);expRow.append(eb);
+ });
+ B.append(expRow);
  const ti=el('input');ti.type='text';ti.required=true;ti.placeholder='Question or topic (e.g. Tuition fees & scholarships)';
  const tx=el('textarea');tx.rows=3;tx.required=true;tx.placeholder='Exact answer or policy text. Preserved across site re-reads.';
  const ur=el('input');ur.type='url';ur.placeholder='Optional source link (https://...)';

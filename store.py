@@ -94,6 +94,40 @@ def create_bot(bot_id: str, url: str, max_pages: int, name: str, deep: bool = Fa
     _BOT_FILES[bot_id] = path
     return os.path.basename(path)
 
+def pages_file_for(bot_id: str) -> str | None:
+    p = db_for(bot_id)
+    return p[:-3] + "_pages.jsonl" if p and p.endswith(".db") else None
+
+def save_crawled_pages(bot_id: str, pages: list[tuple[str, str, str]]) -> str | None:
+    """Persist raw crawled pages as JSONL alongside the site's .db file for reuse/fine-tuning."""
+    out = pages_file_for(bot_id)
+    if not out:
+        return None
+    with open(out, "w", encoding="utf-8") as f:
+        for url, title, md in pages:
+            f.write(json.dumps({"url": url, "title": title, "char_len": len(md), "text": md}, ensure_ascii=False) + "\n")
+    return os.path.basename(out)
+
+def load_crawled_pages(bot_id: str) -> list[dict]:
+    """Load saved JSONL pages or reconstruct grouped pages from chunks if crawled prior to export support."""
+    pf = pages_file_for(bot_id)
+    if pf and os.path.exists(pf):
+        with open(pf, encoding="utf-8") as f:
+            return [json.loads(line) for line in f if line.strip()]
+    with conn(bot_id) as c:
+        rows = [dict(r) for r in c.execute("select url, title, heading, text, is_manual from chunks where bot_id=? order by id", (bot_id,))]
+    grouped: dict[str, dict] = {}
+    for r in rows:
+        key = r["url"] or f"manual:{r['heading']}"
+        g = grouped.setdefault(key, {"url": r["url"], "title": r["title"], "parts": []})
+        blk = f"## {r['heading']}\n{r['text']}" if r["heading"] else r["text"]
+        g["parts"].append(blk)
+    out = []
+    for g in grouped.values():
+        txt = "\n\n".join(g["parts"])
+        out.append({"url": g["url"], "title": g["title"], "char_len": len(txt), "text": txt})
+    return out
+
 def _read_bot(path: str, bot_id: str | None = None) -> dict | None:
     try:
         with sqlite3.connect(path, timeout=10) as c:
@@ -114,6 +148,8 @@ def _read_bot(path: str, bot_id: str | None = None) -> dict | None:
                 d["starters"] = []
             d["deep"] = bool(d.get("deep"))
             d["db_file"] = os.path.basename(path)
+            pf = path[:-3] + "_pages.jsonl" if path.endswith(".db") else ""
+            d["pages_file"] = os.path.basename(pf) if pf and os.path.exists(pf) else None
             _BOT_FILES[d["id"]] = path
             return d
     except Exception:
@@ -143,6 +179,10 @@ def delete_bot(bot_id: str):
         p = path + ext
         if os.path.exists(p):
             os.remove(p)
+    if path.endswith(".db"):
+        pf = path[:-3] + "_pages.jsonl"
+        if os.path.exists(pf):
+            os.remove(pf)
 
 def _split_long_line(line: str, max_chars: int) -> list[str]:
     if len(line) <= max_chars:

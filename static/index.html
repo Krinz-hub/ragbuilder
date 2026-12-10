@@ -126,8 +126,12 @@ $('#srvBtn').onclick=async()=>{
 };
 
 async function load(){
- try{bots=await api('/api/bots')}catch(e){return}
- const L=$('#list');L.replaceChildren();
+ const L=$('#list');
+ try{bots=await api('/api/bots')}catch(e){
+  L.replaceChildren(el('p','err',location.protocol==='file:'?'Open http://127.0.0.1:8000 via ./start.sh instead of opening the HTML file directly.':'Cannot reach RAG Builder API ('+e.message+'). Run ./start.sh.'));
+  return
+ }
+ L.replaceChildren();
  if(!bots.length){
   L.append(el('p','muted','No RAGs built yet.'));
   $('#add').style.display='block';

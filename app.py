@@ -315,7 +315,7 @@ async def start_server():
     ollama_bin = shutil.which("ollama")
     if not ollama_bin:
         raise HTTPException(400, "Ollama is not installed on this machine")
-    log_f = open("ollama.log", "ab")
+    log_f = open(os.path.join(store.BASE_DIR, "ollama.log"), "ab")
     _ollama_proc = subprocess.Popen([ollama_bin, "serve"], stdout=log_f, stderr=subprocess.STDOUT, start_new_session=True)
     for _ in range(16):
         await asyncio.sleep(0.5)
@@ -359,6 +359,6 @@ async def health():
 
 @app.get("/")
 def home():
-    return FileResponse("static/index.html")
+    return FileResponse(os.path.join(store.BASE_DIR, "static", "index.html"))
 
-app.mount("/static", StaticFiles(directory="static"), name="static")
+app.mount("/static", StaticFiles(directory=os.path.join(store.BASE_DIR, "static")), name="static")

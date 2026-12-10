@@ -3,7 +3,8 @@ import glob, hashlib, httpx, json, math, os, re, sqlite3, time
 from collections import Counter
 from urllib.parse import urlparse
 
-RAGS_DIR = os.getenv("RAGS_DIR", "rags")
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+RAGS_DIR = os.getenv("RAGS_DIR", os.path.join(BASE_DIR, "rags"))
 _EMBED_HINTS = ("embed", "bge-", "minilm")
 _BOT_FILES: dict[str, str] = {}
 

@@ -2,30 +2,30 @@
 (function () {
   const s = document.currentScript, bot = s.dataset.bot;
   const overrideColor = s.dataset.color || "", overrideTitle = s.dataset.title || "";
-  let color = overrideColor || "#1b7a6e", title = overrideTitle || "Ask us anything", greeting = "Hi! How can I help?", starters = [];
+  let color = overrideColor || "#2dd4bf", title = overrideTitle || "Ask us anything", greeting = "Hi! How can I help?", starters = [];
   const api = new URL(s.src).origin, history = [];
   document.querySelectorAll("[data-rag-widget]").forEach((n) => n.remove());
   const host = document.createElement("div"); host.dataset.ragWidget = bot; document.body.appendChild(host);
   const root = host.attachShadow({ mode: "open" });
   root.innerHTML = `<style>
     *{box-sizing:border-box;font-family:system-ui,sans-serif}
-    #b{position:fixed;right:20px;bottom:20px;width:56px;height:56px;border-radius:50%;border:0;background:${color};color:#fff;font-size:24px;cursor:pointer;box-shadow:0 4px 14px #0004;z-index:2147483000}
-    #p{position:fixed;right:20px;bottom:88px;width:min(370px,calc(100vw - 40px));height:510px;background:#fff;border-radius:14px;box-shadow:0 8px 30px #0003;display:none;flex-direction:column;overflow:hidden;z-index:2147483000}
-    #h{background:${color};color:#fff;padding:12px 14px;font-weight:600;display:flex;justify-content:space-between;align-items:center;gap:8px}
-    #hb{border:1px solid #fff5;background:none;color:#fff;border-radius:6px;padding:3px 8px;font-size:12px;cursor:pointer}
-    #m{flex:1;overflow:auto;padding:12px;display:flex;flex-direction:column;gap:8px;background:#f8f9fb}
-    .u,.a{max-width:86%;padding:8px 11px;border-radius:12px;font-size:14px;line-height:1.4;white-space:pre-wrap;color:#111}
-    .u{align-self:flex-end;background:${color};color:#fff}.a{align-self:flex-start;background:#fff;border:1px solid #e5e7eb}
-    .a a,.src{color:${color};font-size:12px;display:block;margin-top:4px;text-decoration:none}.a a:hover{text-decoration:underline}
-    .fb{display:flex;gap:6px;margin-top:5px}.fb button{border:1px solid #e5e7eb;background:#f9fafb;border-radius:6px;padding:2px 7px;font-size:11px;cursor:pointer;color:#444}
-    .fb button.on{background:${color};color:#fff;border-color:${color}}
-    .chips{display:flex;flex-wrap:wrap;gap:6px}.chip{border:1px solid #d1d5db;background:#fff;border-radius:99px;padding:5px 10px;font-size:12px;cursor:pointer;color:#222}
+    #b{position:fixed;right:20px;bottom:20px;width:56px;height:56px;border-radius:14px;border:2px solid #06070a;background:${color};color:#071412;font-size:24px;cursor:pointer;box-shadow:4px 4px 0 #06070a;z-index:2147483000}
+    #p{position:fixed;right:20px;bottom:88px;width:min(370px,calc(100vw - 40px));height:510px;background:#181c25;color:#f4f5f7;border:2px solid #343b4d;border-radius:14px;box-shadow:6px 6px 0 #06070a;display:none;flex-direction:column;overflow:hidden;z-index:2147483000}
+    #h{background:${color};color:#071412;padding:12px 14px;font-weight:800;border-bottom:2px solid #06070a;display:flex;justify-content:space-between;align-items:center;gap:8px}
+    #hb{border:2px solid #06070a;background:#181c25;color:#f4f5f7;border-radius:7px;padding:3px 9px;font-size:12px;font-weight:700;cursor:pointer;box-shadow:2px 2px 0 #06070a}
+    #m{flex:1;overflow:auto;padding:12px;display:flex;flex-direction:column;gap:10px;background:#101218}
+    .u,.a{max-width:86%;padding:9px 12px;border-radius:10px;font-size:14px;line-height:1.4;white-space:pre-wrap;border:2px solid #06070a;box-shadow:3px 3px 0 #06070a}
+    .u{align-self:flex-end;background:${color};color:#071412;font-weight:500}.a{align-self:flex-start;background:#212633;color:#f4f5f7;border-color:#343b4d}
+    .a a,.src{color:${color};font-size:12px;display:block;margin-top:4px;text-decoration:none;font-weight:600}.a a:hover{text-decoration:underline}
+    .fb{display:flex;gap:6px;margin-top:6px}.fb button{border:1.5px solid #343b4d;background:#181c25;border-radius:6px;padding:2px 8px;font-size:11px;cursor:pointer;color:#f4f5f7}
+    .fb button.on{background:${color};color:#071412;border-color:#06070a}
+    .chips{display:flex;flex-wrap:wrap;gap:6px}.chip{border:2px solid #343b4d;background:#212633;border-radius:99px;padding:5px 10px;font-size:12px;font-weight:600;cursor:pointer;color:#f4f5f7;box-shadow:2px 2px 0 #06070a}
     .chip:hover{border-color:${color};color:${color}}
-    #lead{display:none;padding:12px;border-top:1px solid #eee;background:#fff;flex-direction:column;gap:8px}
-    #lead input,#lead textarea{width:100%;padding:8px;border:1px solid #d1d5db;border-radius:6px;font:inherit;font-size:13px}
-    #lead button{border:0;background:${color};color:#fff;padding:8px;border-radius:6px;font-weight:600;cursor:pointer}
-    #f{display:flex;border-top:1px solid #eee;background:#fff}#i{flex:1;border:0;padding:12px;font-size:14px;outline:0}
-    #f button{border:0;background:none;color:${color};font-weight:600;padding:0 14px;cursor:pointer}
+    #lead{display:none;padding:12px;border-top:2px solid #343b4d;background:#181c25;flex-direction:column;gap:8px}
+    #lead input,#lead textarea{width:100%;padding:8px;border:2px solid #343b4d;background:#212633;color:#f4f5f7;border-radius:7px;font:inherit;font-size:13px}
+    #lead button{border:2px solid #06070a;background:${color};color:#071412;padding:8px;border-radius:7px;font-weight:700;cursor:pointer;box-shadow:2px 2px 0 #06070a}
+    #f{display:flex;border-top:2px solid #343b4d;background:#181c25}#i{flex:1;border:0;background:transparent;color:#f4f5f7;padding:12px;font-size:14px;outline:0}
+    #f button{border:0;background:none;color:${color};font-weight:800;padding:0 14px;cursor:pointer}
   </style><button id="b" aria-label="Open chat">💬</button>
   <div id="p"><div id="h"><span id="ht"></span><button id="hb" type="button">Contact</button></div><div id="m"></div>
   <form id="lead"><input id="ln" placeholder="Your name"><input id="le" type="email" required placeholder="Your email *"><textarea id="lm" rows="2" placeholder="How can we help?"></textarea><button>Send message</button></form>

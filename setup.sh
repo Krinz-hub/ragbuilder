@@ -8,8 +8,8 @@ CHAT_MODEL="${CHAT_MODEL:-qwen2.5:7b-instruct}"
 EMBED_MODEL="${EMBED_MODEL:-bge-m3}"
 say() { printf '\n\033[1m==> %s\033[0m\n' "$*"; }
 
-command -v python3 >/dev/null || { echo "python3 not found. Install Python 3.10+ first."; exit 1; }
-python3 -c 'import sys; sys.exit(sys.version_info < (3, 10))' || { echo "Python 3.10+ is required."; exit 1; }
+command -v python3 >/dev/null || { echo "python3 not found. Install Python 3.9+ first."; exit 1; }
+python3 -c 'import sys; sys.exit(sys.version_info < (3, 9))' || { echo "Python 3.9+ is required."; exit 1; }
 
 say "Creating virtual environment and installing packages"
 python3 -m venv .venv

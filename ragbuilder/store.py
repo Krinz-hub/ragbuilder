@@ -1,11 +1,12 @@
 """Stage C+D: chunking, per-website SQLite storage, hybrid retrieval, knowledge & analytics."""
+from __future__ import annotations
 import glob, hashlib, httpx, json, math, os, re, sqlite3, time
 from collections import Counter
 from urllib.parse import urlparse
 
 PACKAGE_DIR = os.path.dirname(os.path.abspath(__file__))
-_REPO_RAGS = os.path.join(os.path.dirname(PACKAGE_DIR), "rags")
-BASE_DIR = os.path.dirname(PACKAGE_DIR) if os.path.isdir(_REPO_RAGS) else os.getcwd()
+_IS_REPO = os.path.isfile(os.path.join(os.path.dirname(PACKAGE_DIR), "pyproject.toml"))
+BASE_DIR = os.path.dirname(PACKAGE_DIR) if _IS_REPO else os.getcwd()
 RAGS_DIR = os.getenv("RAGS_DIR", os.path.join(BASE_DIR, "rags"))
 _EMBED_HINTS = ("embed", "bge-", "minilm")
 _BOT_FILES: dict[str, str] = {}

@@ -1,4 +1,5 @@
 """Stage A+B: discover pages & documents, fetch, extract clean Markdown (standard & deep mode)."""
+from __future__ import annotations
 import asyncio, html as html_lib, io, json, os, re, hashlib
 from collections import deque
 from html.parser import HTMLParser

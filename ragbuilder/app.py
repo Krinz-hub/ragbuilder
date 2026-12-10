@@ -2,6 +2,7 @@
 import asyncio, contextlib, json, os, shutil, subprocess, time, uuid, httpx
 from collections import defaultdict
 from contextlib import asynccontextmanager
+from typing import List, Optional
 from urllib.parse import urlparse
 from fastapi import BackgroundTasks, Depends, FastAPI, Header, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
@@ -44,14 +45,14 @@ async def lifespan(_app: FastAPI):
 app = FastAPI(title="RAG Builder", lifespan=lifespan)
 app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"])
 
-def require_admin(x_admin_key: str | None = Header(default=None)):
+def require_admin(x_admin_key: Optional[str] = Header(default=None)):
     key = os.getenv("ADMIN_KEY")
     if key and x_admin_key != key:
         raise HTTPException(401, "Admin key required")
 
 _stop_flags: set[str] = set()
 
-def _clamp_pages(val: int | None, deep: bool, unlimited: bool = False) -> int:
+def _clamp_pages(val: Optional[int], deep: bool, unlimited: bool = False) -> int:
     if unlimited or (val is not None and val <= 0):
         return 0
     v = 40 if val is None else val
@@ -65,19 +66,19 @@ class NewBot(BaseModel):
     unlimited: bool = False
 
 class BotPatch(BaseModel):
-    name: str | None = None
-    greeting: str | None = None
-    system_prompt: str | None = None
-    color: str | None = None
-    starters: list[str] | None = None
-    allowed_origins: str | None = None
-    contact_info: str | None = None
-    aliases: str | None = None
-    chat_model: str | None = None
-    refresh_hours: int | None = None
-    max_pages: int | None = None
-    deep: bool | None = None
-    unlimited: bool | None = None
+    name: Optional[str] = None
+    greeting: Optional[str] = None
+    system_prompt: Optional[str] = None
+    color: Optional[str] = None
+    starters: Optional[List[str]] = None
+    allowed_origins: Optional[str] = None
+    contact_info: Optional[str] = None
+    aliases: Optional[str] = None
+    chat_model: Optional[str] = None
+    refresh_hours: Optional[int] = None
+    max_pages: Optional[int] = None
+    deep: Optional[bool] = None
+    unlimited: Optional[bool] = None
 
 class Chat(BaseModel):
     bot_id: str
@@ -92,7 +93,7 @@ class ManualDoc(BaseModel):
 class Feedback(BaseModel):
     question_id: int
     score: int
-    bot_id: str | None = None
+    bot_id: Optional[str] = None
 
 class LeadIn(BaseModel):
     bot_id: str
@@ -132,7 +133,7 @@ async def build(bot_id, url, max_pages, deep=False):
     finally:
         _stop_flags.discard(bot_id)
 
-def _origin_allowed(origin: str | None, bot: dict) -> bool:
+def _origin_allowed(origin: Optional[str], bot: dict) -> bool:
     if not origin:
         return True
     req_host = (urlparse(origin).netloc.split(":")[0] or "").lower()
@@ -357,7 +358,7 @@ def create_lead(lead: LeadIn):
     lid = store.add_lead(lead.bot_id, lead.name, lead.email, lead.message)
     return {"id": lid, "ok": True}
 
-_ollama_proc: subprocess.Popen | None = None
+_ollama_proc: Optional[subprocess.Popen] = None
 
 @app.post("/api/server/start", dependencies=[Depends(require_admin)])
 async def start_server():

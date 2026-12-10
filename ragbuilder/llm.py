@@ -1,4 +1,5 @@
 """Stage E: grounded generation via a LOCAL OpenAI-compatible server (Ollama, LM Studio, llama.cpp, vLLM)."""
+from __future__ import annotations
 import os, re, shutil, subprocess, httpx
 
 LLM_BASE = os.getenv("LLM_BASE", "http://localhost:11434/v1")   # Ollama default

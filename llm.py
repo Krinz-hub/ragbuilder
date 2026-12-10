@@ -13,14 +13,28 @@ def set_active_model(model: str | None):
 def list_ollama_cli_models() -> list[str]:
     """Read locally installed Ollama models even when ollama serve is stopped."""
     ollama_bin = shutil.which("ollama")
-    if not ollama_bin:
-        return []
-    try:
-        out = subprocess.check_output([ollama_bin, "list"], text=True, timeout=5)
-        lines = [ln.split()[0] for ln in out.splitlines()[1:] if ln.strip()]
-        return [m for m in lines if not any(h in m.lower() for h in _EMBED_HINTS)]
-    except Exception:
-        return []
+    if ollama_bin:
+        try:
+            out = subprocess.check_output([ollama_bin, "list"], text=True, timeout=5, stderr=subprocess.DEVNULL)
+            lines = [ln.split()[0] for ln in out.splitlines()[1:] if ln.strip()]
+            return [m for m in lines if not any(h in m.lower() for h in _EMBED_HINTS)]
+        except Exception:
+            pass
+    root = os.path.expanduser(os.getenv("OLLAMA_MODELS", "~/.ollama/models"))
+    mdir = os.path.join(root, "manifests")
+    found: list[str] = []
+    if os.path.isdir(mdir):
+        for dp, _, files in os.walk(mdir):
+            for fn in files:
+                if fn.startswith("."):
+                    continue
+                rel = os.path.relpath(os.path.join(dp, fn), mdir).split(os.sep)
+                if len(rel) >= 3:
+                    name = rel[-2] if rel[-3] == "library" else f"{rel[-3]}/{rel[-2]}"
+                    m = f"{name}:{rel[-1]}"
+                    if not any(h in m.lower() for h in _EMBED_HINTS):
+                        found.append(m)
+    return sorted(set(found))
 
 SYSTEM = """You are {role}, a friendly and helpful human-like assistant for {url}.
 Talk naturally and warmly—like a knowledgeable teammate chatting with a visitor (never stiff or robotic).

@@ -39,15 +39,18 @@ async def build(bot_id, url, max_pages):
 async def create_bot(b: NewBot, bg: BackgroundTasks):
     if not b.url.startswith("http"): raise HTTPException(400, "URL must start with http(s)")
     bot_id = uuid.uuid4().hex[:10]
+    max_pages = max(1, min(b.max_pages, 200))
     with store.conn() as c:
-        c.execute("insert into bots(id,url,status) values(?,?,?)", (bot_id, b.url, "queued"))
-    bg.add_task(build, bot_id, b.url, min(b.max_pages, 200))
+        c.execute("insert into bots(id,url,status,max_pages) values(?,?,?,?)", (bot_id, b.url, "queued", max_pages))
+    bg.add_task(build, bot_id, b.url, max_pages)
     return {"id": bot_id}
+
+_BOT_SQL = "select b.*, (select count(*) from chunks c where c.bot_id = b.id) as chunks from bots b"
 
 @app.get("/api/bots/{bot_id}")
 def get_bot(bot_id: str):
     with store.conn() as c:
-        r = c.execute("select * from bots where id=?", (bot_id,)).fetchone()
+        r = c.execute(_BOT_SQL + " where b.id=?", (bot_id,)).fetchone()
     if not r: raise HTTPException(404)
     return dict(r)
 
@@ -82,13 +85,14 @@ def unanswered(bot_id: str):
 @app.get("/api/bots")
 def list_bots():
     with store.conn() as c:
-        return [dict(r) for r in c.execute("select * from bots order by rowid desc")]
+        return [dict(r) for r in c.execute(_BOT_SQL + " order by b.rowid desc")]
 
 @app.post("/api/bots/{bot_id}/refresh")
 async def refresh(bot_id: str, bg: BackgroundTasks):
     bot = get_bot(bot_id)
+    max_pages = max(1, min(bot.get("max_pages") or 40, 200))
     with store.conn() as c: c.execute("update bots set status='queued', pages=0, error=null where id=?", (bot_id,))
-    bg.add_task(build, bot_id, bot["url"], 40)
+    bg.add_task(build, bot_id, bot["url"], max_pages)
     return {"ok": True}
 
 @app.delete("/api/bots/{bot_id}")

@@ -1,8 +1,9 @@
-/* Embed: <script src="https://YOUR_HOST/static/widget.js" data-bot="BOT_ID" data-color="#4f46e5"></script> */
+/* Embed: <script src="https://YOUR_HOST/static/widget.js" data-bot="BOT_ID" data-color="#4f46e5" data-title="Ask us anything"></script> */
 (function () {
-  const s = document.currentScript, bot = s.dataset.bot, color = s.dataset.color || "#4f46e5";
+  const s = document.currentScript, bot = s.dataset.bot, color = s.dataset.color || "#4f46e5", title = s.dataset.title || "Ask us anything";
   const api = new URL(s.src).origin, history = [];
-  const host = document.createElement("div"); document.body.appendChild(host);
+  document.querySelectorAll("[data-rag-widget]").forEach((n) => n.remove());
+  const host = document.createElement("div"); host.dataset.ragWidget = bot; document.body.appendChild(host);
   const root = host.attachShadow({ mode: "open" });  // isolates styles from the host site
   root.innerHTML = `<style>
     *{box-sizing:border-box;font-family:system-ui,sans-serif}
@@ -18,7 +19,7 @@
   </style><button id="b">💬</button>
   <div id="p"><div id="h">Ask us anything</div><div id="m"></div>
   <form id="f"><input id="i" placeholder="Type your question…" autocomplete="off"><button>Send</button></form></div>`;
-  const $ = (id) => root.getElementById(id), m = $("m");
+  const $ = (id) => root.getElementById(id), m = $("m"); $("h").textContent = title;
   const add = (cls, text) => { const d = document.createElement("div"); d.className = cls; d.textContent = text; m.appendChild(d); m.scrollTop = m.scrollHeight; return d; };
   $("b").onclick = () => { const p = $("p"); p.style.display = p.style.display === "flex" ? "none" : "flex"; if (!m.children.length) add("a", "Hi! How can I help?"); };
   $("f").onsubmit = async (e) => {

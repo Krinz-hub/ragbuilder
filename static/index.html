@@ -25,7 +25,7 @@ input[type=color]{height:38px;padding:3px}
 .dot{width:9px;height:9px;border-radius:50%;background:var(--line);flex:none;margin-top:7px}.dot.ready{background:var(--acc)}.dot.error{background:var(--bad)}.dot.busy{background:#c98a14}
 .pipe{display:flex;gap:0;margin:14px 0;border:1px solid var(--line);border-radius:8px;overflow:hidden}
 .pipe div{flex:1;padding:10px 12px;font-size:13px;color:var(--mute);background:var(--paper);border-right:1px solid var(--line)}.pipe div:last-child{border:0}
-.pipe div.on{background:var(--ink);color:#fff}.pipe div.done{background:var(--accbg);color:var(--acc)}
+.pipe div.on{background:var(--ink);color:#fff}.pipe div.done{background:var(--accbg);color:var(--acc)}.pipe div.bad{background:var(--badbg);color:var(--bad)}
 .pipe strong{display:block;font-size:14px}
 .tabs{display:flex;gap:4px;border-bottom:1px solid var(--line);margin:16px 0 14px}
 .tabs button{border:0;background:none;padding:8px 12px;cursor:pointer;color:var(--mute);border-bottom:2px solid transparent;margin-bottom:-1px}
@@ -33,7 +33,8 @@ input[type=color]{height:38px;padding:3px}
 #msgs{height:320px;overflow:auto;border:1px solid var(--line);border-radius:8px;padding:10px;display:flex;flex-direction:column;gap:8px;background:var(--paper)}
 .m{max-width:85%;padding:8px 11px;border-radius:10px;white-space:pre-wrap}.m.u{align-self:flex-end;background:var(--ink);color:#fff}.m.a{align-self:flex-start;background:#fff;border:1px solid var(--line)}
 .m a{display:block;font-size:12px;color:var(--acc);margin-top:4px}
-.row{display:flex;gap:8px;margin-top:10px}.row input{flex:1}
+.row{display:flex;gap:8px;margin-top:10px;align-items:center}.row input{flex:1}
+.grid2{display:grid;grid-template-columns:140px 1fr;gap:12px;align-items:end}
 pre{background:var(--ink);color:#e6eef2;padding:12px;border-radius:8px;overflow:auto;font-size:13px;white-space:pre-wrap;word-break:break-all}
 .muted{color:var(--mute)}.err{color:var(--bad)}ul.q{padding-left:18px}
 .empty{text-align:center;padding:48px 16px;color:var(--mute)}
@@ -54,8 +55,8 @@ pre{background:var(--ink);color:#e6eef2;padding:12px;border-radius:8px;overflow:
  <section class="panel" id="detail"><div class="empty">Add a website to create its chatbot.</div></section>
 </main>
 <script>
-const $=s=>document.querySelector(s);let bots=[],cur=null,tab='test',hist=[],cfg={};
-const api=(p,o)=>fetch(p,o).then(r=>{if(!r.ok)throw new Error(r.status);return r.json()});
+const $=s=>document.querySelector(s);let bots=[],cur=null,tab='test',hist=[],cfg={c:'#1b7a6e',t:'Ask us anything'};
+const api=async(p,o)=>{const r=await fetch(p,o);if(!r.ok){const e=await r.json().catch(()=>({}));const err=new Error(e.detail||('HTTP '+r.status));err.status=r.status;throw err}return r.json()};
 const el=(t,c,x)=>{const e=document.createElement(t);if(c)e.className=c;if(x!=null)e.textContent=x;return e};
 const busy=b=>['queued','crawling','indexing'].includes(b.status);
 
@@ -64,13 +65,14 @@ async function health(){
  if(!h||!h.server){box.className='bad';box.textContent='Local model server not running: run ./start.sh';return}
  const miss=[h.chat_model,h.embed_model].filter(m=>m&&!h.models.some(x=>x===m||x.startsWith(m+':')||m.startsWith(x+':')));
  if(miss.length){box.className='bad';box.textContent='Missing model: ollama pull '+miss[0]}
- else box.textContent='Local model ready · '+h.chat_model;
+ else box.textContent=`Local model ready · ${h.chat_model} (${h.embed_model||'BM25'})`;
 }
 async function load(){
  bots=await api('/api/bots');const L=$('#list');L.replaceChildren();
- if(!bots.length)L.append(el('p','muted','No sites yet.'));
+ if(!bots.length){L.append(el('p','muted','No sites yet.'));cur=null;$('#detail').replaceChildren(el('div','empty','Add a website to create its chatbot.'));return}
+ if(!cur||!bots.some(b=>b.id===cur)){cur=bots[0].id;hist=[];render()}
  bots.forEach(b=>{const x=el('button','site');x.setAttribute('aria-current',b.id===cur);
-  const t=el('div');t.append(el('b','',b.url.replace(/^https?:\/\//,'')),el('small','',b.status==='ready'?b.pages+' pages':b.status==='error'?'Failed':b.status+'…'));
+  const t=el('div');t.append(el('b','',b.url.replace(/^https?:\/\//,'')),el('small','',b.status==='ready'?`${b.pages} pages · ${b.chunks||0} chunks`:b.status==='error'?'Failed':b.status+'…'));
   x.append(t,el('span','dot '+(b.status==='ready'?'ready':b.status==='error'?'error':'busy')));
   x.onclick=()=>{cur=b.id;hist=[];render();load()};L.append(x)});
  if(cur)renderPipe();
@@ -78,29 +80,36 @@ async function load(){
 }
 $('#add').onsubmit=async e=>{e.preventDefault();$('#go').disabled=true;
  try{const r=await api('/api/bots',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({url:$('#url').value,max_pages:+$('#max').value})});
-  cur=r.id;tab='test';hist=[];$('#url').value='';await load();render()}catch(x){alert('Could not start: check the address.')}
+  cur=r.id;tab='test';hist=[];$('#url').value='';await load();render()}catch(x){alert('Could not start: '+(x.message||'check the address.'))}
  $('#go').disabled=false};
 
 function stage(b){return b.status==='ready'?3:b.status==='indexing'?2:b.status==='error'?-1:1}
 function renderPipe(){
  const b=bots.find(x=>x.id===cur),p=$('#pipe');if(!b||!p)return;const s=stage(b);
- [['Read pages',b.pages+' found'],['Chunk and index','Building search'],['Ready','Chatbot live']].forEach((v,i)=>{
-  const d=p.children[i];d.className=s>i+1?'done':s===i+1&&s<3?'on':s===3?'done':'';d.replaceChildren(el('strong','',v[0]),document.createTextNode(i===0?v[1]:s>=i+1?v[1]:'Waiting'))});
+ const sub=[b.status==='queued'?'Queued':b.pages+' found',s>2?(b.chunks||0)+' chunks':s===2?'Building search':'Waiting',s===3?'Chatbot live':b.status==='error'?'Failed':'Waiting'];
+ ['Read pages','Chunk and index','Ready'].forEach((label,i)=>{
+  const d=p.children[i];d.className=b.status==='error'&&i===0?'bad':s>i+1?'done':s===i+1&&s<3?'on':s===3?'done':'';
+  d.replaceChildren(el('strong','',label),document.createTextNode(sub[i]))});
  const st=$('#state');if(st){st.textContent=b.status==='error'?(b.error||'Failed'):'';st.className=b.status==='error'?'err':'muted'}
- if(b.status==='ready'&&!$('#tabs').dataset.on){$('#tabs').dataset.on=1;tabs()}
+ const rf=$('#refresh');if(rf)rf.disabled=busy(b);
+ const tb=$('#tabs'),bd=$('#body');
+ if(b.status==='ready'&&tb&&!tb.dataset.on){tb.dataset.on=1;tabs()}
+ else if(b.status!=='ready'&&tb){delete tb.dataset.on;tb.replaceChildren();bd&&bd.replaceChildren()}
 }
 function render(){
  const b=bots.find(x=>x.id===cur),D=$('#detail');D.replaceChildren();if(!b)return;
  const h=el('div');h.style.cssText='display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;align-items:center';
- const hh=el('h2','',b.url.replace(/^https?:\/\//,''));hh.style.overflowWrap='anywhere';
+ const title=el('div');const hh=el('h2','',b.url.replace(/^https?:\/\//,''));hh.style.overflowWrap='anywhere';
+ title.append(hh,el('small','muted',`Max ${b.max_pages||40} pages · ID ${b.id}`));
  const acts=el('div');acts.style.cssText='display:flex;gap:6px';
- const rf=el('button','btn sec sm','Re-read site'),dl=el('button','btn sec sm','Delete');
- rf.onclick=async()=>{await api(`/api/bots/${b.id}/refresh`,{method:'POST'});$('#tabs')&&delete $('#tabs').dataset.on;load()};
- dl.onclick=async()=>{if(confirm('Delete this chatbot and its data?')){await api('/api/bots/'+b.id,{method:'DELETE'});cur=null;D.replaceChildren(el('div','empty','Add a website to create its chatbot.'));load()}};
- acts.append(rf,dl);h.append(hh,acts);
+ const rf=el('button','btn sec sm','Re-read site');rf.id='refresh';rf.disabled=busy(b);
+ const dl=el('button','btn sec sm','Delete');
+ rf.onclick=async()=>{await api(`/api/bots/${b.id}/refresh`,{method:'POST'});hist=[];if($('#tabs'))delete $('#tabs').dataset.on;$('#tabs')?.replaceChildren();$('#body')?.replaceChildren();load()};
+ dl.onclick=async()=>{if(confirm('Delete this chatbot and its data?')){await api('/api/bots/'+b.id,{method:'DELETE'});document.querySelectorAll('[data-rag-widget]').forEach(n=>n.remove());cur=null;load()}};
+ acts.append(rf,dl);h.append(title,acts);
  const pipe=el('div','pipe');pipe.id='pipe';pipe.append(el('div'),el('div'),el('div'));
  const st=el('p','muted');st.id='state';const tb=el('div','tabs');tb.id='tabs';tb.setAttribute('role','tablist');
- const body=el('div');body.id='body';D.append(h,pipe,st,tb,body);renderPipe();if(b.status==='ready'){tb.dataset.on=1;tabs()}
+ const body=el('div');body.id='body';D.append(h,pipe,st,tb,body);renderPipe();
 }
 function tabs(){
  const T=$('#tabs');T.replaceChildren();
@@ -111,7 +120,9 @@ function tabs(){
 function test(){
  const B=$('#body');B.replaceChildren();const m=el('div');m.id='msgs';m.setAttribute('aria-live','polite');
  const f=el('form','row');const i=el('input');i.placeholder='Ask something your visitors would ask…';i.setAttribute('aria-label','Question');
- const s=el('button','btn','Ask');f.append(i,s);B.append(m,f);
+ const s=el('button','btn','Ask');const cl=el('button','btn sec','Clear');cl.type='button';
+ cl.onclick=()=>{hist=[];m.replaceChildren(el('p','muted','Test the chatbot here before you publish it.'))};
+ f.append(i,s,cl);B.append(m,f);
  if(!hist.length)m.append(el('p','muted','Test the chatbot here before you publish it.'));
  hist.forEach(x=>bubble(m,x));
  f.onsubmit=async e=>{e.preventDefault();const q=i.value.trim();if(!q)return;i.value='';
@@ -119,7 +130,7 @@ function test(){
   bubble(m,{role:'user',content:q});const w=bubble(m,{role:'assistant',content:'Thinking…'});s.disabled=true;
   try{const r=await api('/api/chat',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({bot_id:cur,message:q,history:hist.map(({role,content})=>({role,content}))})});
    hist.push({role:'user',content:q},{role:'assistant',content:r.answer,sources:r.sources});w.replaceWith(bubble(m,hist[hist.length-1]))}
-  catch(x){w.textContent='The local model did not respond. Check the status at the top of the page.'}
+  catch(x){w.textContent=x.status===404?'Bot is not ready yet. Wait for indexing to finish.':x.status===429?'Too many requests. Please wait a moment.':x.status===403?'Origin not allowed for this bot.':'Could not reach the server ('+x.message+').'}
   s.disabled=false;m.scrollTop=m.scrollHeight};
 }
 function bubble(m,x){const d=el('div','m '+(x.role==='user'?'u':'a'),x.content);
@@ -127,17 +138,26 @@ function bubble(m,x){const d=el('div','m '+(x.role==='user'?'u':'a'),x.content);
 function install(){
  const B=$('#body');B.replaceChildren();
  B.append(el('p','','Paste this just before </body> on every page where the chat bubble should appear.'));
- const c=el('input');c.type='color';c.value=cfg.c||'#1b7a6e';c.style.maxWidth='120px';c.setAttribute('aria-label','Bubble color');
- const pre=el('pre');const set=()=>{cfg.c=c.value;pre.textContent=`<script src="${location.origin}/static/widget.js" data-bot="${cur}" data-color="${c.value}"><\/script>`};
- c.oninput=set;set();const cp=el('button','btn sm','Copy snippet');cp.onclick=()=>navigator.clipboard.writeText(pre.textContent).then(()=>{cp.textContent='Copied';setTimeout(()=>cp.textContent='Copy snippet',1500)});
- const lb=el('label','','Bubble color');B.append(lb,c,pre,cp,el('p','muted','Your site must be able to reach this server. For a public site, host RAG Builder on a public address first.'));
+ const g=el('div','grid2');
+ const cWrap=el('div');const c=el('input');c.type='color';c.value=cfg.c;c.setAttribute('aria-label','Bubble color');cWrap.append(el('label','','Bubble color'),c);
+ const tWrap=el('div');const t=el('input');t.type='text';t.value=cfg.t;t.placeholder='Ask us anything';t.setAttribute('aria-label','Widget title');tWrap.append(el('label','','Widget title'),t);
+ g.append(cWrap,tWrap);
+ const pre=el('pre');const esc=v=>v.replace(/&/g,'&amp;').replace(/"/g,'&quot;').replace(/</g,'&lt;');
+ const set=()=>{cfg.c=c.value;cfg.t=t.value.trim()||'Ask us anything';pre.textContent=`<script src="${location.origin}/static/widget.js" data-bot="${cur}" data-color="${c.value}" data-title="${esc(cfg.t)}"><\/script>`};
+ c.oninput=set;t.oninput=set;set();
+ const acts=el('div','row');acts.style.marginTop='0';
+ const cp=el('button','btn sm','Copy snippet');cp.onclick=()=>navigator.clipboard.writeText(pre.textContent).then(()=>{cp.textContent='Copied';setTimeout(()=>cp.textContent='Copy snippet',1500)});
+ const pv=el('button','btn sec sm','Preview widget');pv.onclick=()=>{const s=document.createElement('script');s.src='/static/widget.js';s.dataset.bot=cur;s.dataset.color=cfg.c;s.dataset.title=cfg.t;document.body.appendChild(s)};
+ acts.append(cp,pv);
+ B.append(g,pre,acts,el('p','muted','Your site must be able to reach this server. For a public site, host RAG Builder on a public address first.'));
 }
 async function gaps(){
  const B=$('#body');B.replaceChildren(el('p','muted','Loading…'));
  const q=await api(`/api/bots/${cur}/unanswered`).catch(()=>[]);B.replaceChildren();
  if(!q.length){B.append(el('p','muted','Nothing yet. Questions the bot could not find in your site will show up here, so you know which content to add.'));return}
- B.append(el('p','','Visitors asked these, but nothing on your site matched. Add pages that cover them.'));
- const u=el('ul','q');[...new Set(q)].forEach(x=>u.append(el('li','',x)));B.append(u);
+ B.append(el('p','','Visitors asked these, but nothing on your site matched. Add pages that cover them, then click Re-read site.'));
+ const counts=new Map();q.forEach(x=>counts.set(x,(counts.get(x)||0)+1));
+ const u=el('ul','q');counts.forEach((n,x)=>u.append(el('li','',n>1?`${x} (${n}×)`:x)));B.append(u);
 }
 health();load();setInterval(health,15000);
 </script></html>

@@ -9,12 +9,15 @@ def conn():
 def init():
     with conn() as c:
         c.executescript("""
-        create table if not exists bots(id text primary key, url text, status text, pages int default 0, error text);
+        create table if not exists bots(id text primary key, url text, status text, pages int default 0, max_pages int default 40, error text);
         create table if not exists chunks(id integer primary key autoincrement, bot_id text, url text,
             title text, heading text, text text, emb text);
         create index if not exists ix_bot on chunks(bot_id);
         create table if not exists questions(id integer primary key autoincrement, bot_id text, q text, answered int);
         """)
+        cols = {r[1] for r in c.execute("pragma table_info(bots)")}
+        if "max_pages" not in cols:
+            c.execute("alter table bots add column max_pages int default 40")
 
 def chunk_markdown(md: str, max_chars=1400):
     """Split on headings, then size-cap. Returns [(heading, text)]."""

@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
+  <rect width="64" height="64" fill="#13172E"/>
+  <rect x="1.5" y="1.5" width="61" height="61" stroke="#090C1A" stroke-width="3"/>
+  <defs>
+    <clipPath id="db-notch">
+      <polygon points="0,0 32,0 32,12 25,19 25,45 32,52 32,64 0,64"/>
+    </clipPath>
+  </defs>
+  <!-- 3-tier database cylinder notched on the right -->
+  <g clip-path="url(#db-notch)">
+    <path d="M8,40 A13,5 0 0,0 34,40 L34,49 A13,5 0 0,1 8,49 Z" fill="#754E3F" stroke="#090C1A" stroke-width="2"/>
+    <path d="M8,30 A13,5 0 0,0 34,30 L34,38 A13,5 0 0,1 8,38 Z" fill="#507494" stroke="#090C1A" stroke-width="2"/>
+    <path d="M8,19 A13,5 0 0,0 34,19 L34,28 A13,5 0 0,1 8,28 Z" fill="#ECCAB1" stroke="#090C1A" stroke-width="2"/>
+    <ellipse cx="21" cy="19" rx="13" ry="5" fill="#ECCAB1" stroke="#090C1A" stroke-width="2"/>
+  </g>
+  <!-- Center angular bridge -->
+  <polygon points="28,11 39,19 39,45 28,53 28,46 33.5,42 33.5,22 28,18" fill="#ECCAB1" stroke="#090C1A" stroke-width="2" stroke-linejoin="miter"/>
+  <!-- 3 RAG output circuit branches -->
+  <polyline points="39,24 45,24 50,18" stroke="#ECCAB1" stroke-width="3.2" stroke-linejoin="miter"/>
+  <line x1="39" y1="32" x2="50" y2="32" stroke="#ECCAB1" stroke-width="3.2"/>
+  <polyline points="39,40 45,40 50,46" stroke="#ECCAB1" stroke-width="3.2" stroke-linejoin="miter"/>
+  <!-- Terminal nodes in palette accents -->
+  <circle cx="53" cy="18" r="4" fill="#667456" stroke="#090C1A" stroke-width="2"/>
+  <circle cx="53" cy="32" r="4" fill="#ECCAB1" stroke="#090C1A" stroke-width="2"/>
+  <circle cx="53" cy="46" r="4" fill="#BA4347" stroke="#090C1A" stroke-width="2"/>
+</svg>

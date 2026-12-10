@@ -5,6 +5,10 @@ __pycache__/
 *.db-wal
 *.db-shm
 rags/
+dist/
+build/
+*.egg-info/
 .env
 ollama.log
 .DS_Store
+piet_dataset/

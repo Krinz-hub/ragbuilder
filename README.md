@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="static/logo.svg" alt="RAG Builder Logo" width="84" />
+  <img src="ragbuilder/static/logo.svg" alt="RAG Builder Logo" width="84" />
 </p>
 
 <h1 align="center">RAG Builder</h1>
@@ -86,11 +86,25 @@ flowchart LR
 - **Python 3.10+**
 - **[Ollama](https://ollama.com/)** (or any local OpenAI-compatible server such as LM Studio, llama.cpp, or vLLM)
 
-### 1. One-Time Setup
+### Option A: Install as a Python Package (Recommended)
+```bash
+pip install git+https://github.com/Krinz-hub/ragbuilder.git
+ragbuilder --open
+```
+
+Or install locally in editable mode from a clone:
+```bash
+git clone https://github.com/Krinz-hub/ragbuilder.git
+cd ragbuilder
+pip install -e .
+ragbuilder --open
+```
+
+### Option B: One-Time Script Setup
 ```bash
 ./setup.sh
 ```
-This creates `.venv`, installs Python packages from `requirements.txt`, creates `rags/`, reuses an existing local Ollama chat model (or pulls `qwen2.5:7b-instruct` if none is installed), and writes `.env`.
+This creates `.venv`, installs the `ragbuilder` package (`pyproject.toml`), creates `rags/`, reuses an existing local Ollama chat model (or pulls `qwen2.5:7b-instruct` if none is installed), and writes `.env`.
 
 Optional setup flags:
 - `WITH_JS=1 ./setup.sh` — install Playwright + Chromium for JS-heavy single-page apps
@@ -98,15 +112,18 @@ Optional setup flags:
 - `EMBED_MODEL=bge-m3 ./setup.sh` — pull a local embedding model (set `EMBED_MODEL=""` to skip)
 - `SKIP_OLLAMA=1 ./setup.sh` — skip Ollama setup
 
-### 2. Start RAG Builder
+### Start RAG Builder
 ```bash
 ./start.sh
 ```
 Opens `http://127.0.0.1:8000` (auto-starts Ollama unless `SKIP_OLLAMA=1`).
 
-Or run directly with Uvicorn:
+Or run directly via CLI / Docker:
 ```bash
-.venv/bin/uvicorn app:app --host 127.0.0.1 --port 8000
+ragbuilder --host 127.0.0.1 --port 8000 --rags-dir ./rags
+# or with Docker:
+docker build -t ragbuilder .
+docker run -p 8000:8000 -v $(pwd)/rags:/data/rags ragbuilder
 ```
 
 ---
@@ -164,16 +181,20 @@ Branding, greeting, color, and starter chips sync automatically from `/api/widge
 
 ```text
 ragbuilder/
-├── app.py                  # FastAPI API, origin lock, scheduler, server/model endpoints
-├── crawler.py              # Standard, deep (PDF/JSON-LD/feeds/contacts), and unlimited crawler
-├── store.py                # Per-site SQLite storage, chunking, hybrid BM25 + embeddings, eval
-├── llm.py                  # Local OpenAI-compatible generation, small-talk, starter generation
-├── static/
-│   ├── index.html          # Brutalist dark-theme dashboard & chat workspace
-│   ├── widget.js           # Shadow-DOM embeddable chat widget with feedback & lead capture
-│   └── logo.svg            # Transparent brutalist SVG logo
+├── pyproject.toml          # PEP 621 package metadata & `ragbuilder` CLI entrypoint
+├── Dockerfile              # Container build for self-hosted deployments
+├── ragbuilder/
+│   ├── app.py              # FastAPI API, origin lock, scheduler, server/model endpoints
+│   ├── cli.py              # `ragbuilder` CLI launcher
+│   ├── crawler.py          # Standard, deep (PDF/JSON-LD/feeds/contacts), and unlimited crawler
+│   ├── store.py            # Per-site SQLite storage, chunking, hybrid BM25 + embeddings, eval
+│   ├── llm.py              # Local OpenAI-compatible generation, small-talk, starter generation
+│   └── static/
+│       ├── index.html      # Brutalist dark-theme dashboard & chat workspace
+│       ├── widget.js       # Shadow-DOM embeddable chat widget with feedback & lead capture
+│       └── logo.svg        # Transparent brutalist SVG logo
+├── app.py / store.py / ... # Thin compatibility shims for `uvicorn app:app`
 ├── docs/screenshots/       # UI screenshots used in README
-├── requirements.txt        # Python dependencies
 ├── setup.sh                # One-time setup script
 └── start.sh                # Startup launcher
 ```

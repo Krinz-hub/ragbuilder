@@ -15,7 +15,7 @@ say "Creating virtual environment and installing packages"
 python3 -m venv .venv
 . .venv/bin/activate
 pip install -q --upgrade pip
-pip install -q -r requirements.txt
+pip install -q -e .
 mkdir -p rags
 
 JS_LINE=""

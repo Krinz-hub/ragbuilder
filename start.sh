@@ -23,4 +23,4 @@ if [ -z "${NO_BROWSER:-}" ]; then
   (sleep 2; xdg-open "$URL" 2>/dev/null || open "$URL" 2>/dev/null || true) &
 fi
 echo "RAG Builder is running at $URL  (Ctrl+C to stop)"
-exec uvicorn app:app --host "$HOST" --port "$PORT"
+exec uvicorn ragbuilder.app:app --host "$HOST" --port "$PORT"

@@ -51,7 +51,7 @@ async def crawl(start: str, max_pages: int = 40, on_progress=None):
             seen.add(url)
             try:
                 r = await c.get(url)
-                if "html" not in r.headers.get("content-type", ""):
+                if "html" not in r.headers.get("content-type", "").lower():
                     continue
                 html = r.text
                 title, md = extract(html)

@@ -54,7 +54,7 @@ def get_bot(bot_id: str):
 hits = defaultdict(list)
 @app.post("/api/chat")
 async def chat(c: Chat, req: Request):
-    ip = req.client.host; now = time.time()
+    ip = req.client.host if req.client else "unknown"; now = time.time()
     hits[ip] = [t for t in hits[ip] if now - t < 60]
     if len(hits[ip]) >= 20: raise HTTPException(429, "Too many requests")
     hits[ip].append(now)
@@ -87,7 +87,7 @@ def list_bots():
 @app.post("/api/bots/{bot_id}/refresh")
 async def refresh(bot_id: str, bg: BackgroundTasks):
     bot = get_bot(bot_id)
-    with store.conn() as c: c.execute("update bots set status='queued', error=null where id=?", (bot_id,))
+    with store.conn() as c: c.execute("update bots set status='queued', pages=0, error=null where id=?", (bot_id,))
     bg.add_task(build, bot_id, bot["url"], 40)
     return {"ok": True}
 
@@ -100,13 +100,9 @@ def delete_bot(bot_id: str):
 
 @app.get("/api/health")
 async def health():
-    out = {"server": False, "models": [], "chat_model": llm.LLM_MODEL, "embed_model": os.getenv("EMBED_MODEL")}
-    try:
-        async with httpx.AsyncClient(timeout=3) as c:
-            r = await c.get(llm.LLM_BASE + "/models")
-            out["models"] = [m["id"] for m in r.json().get("data", [])]; out["server"] = True
-    except Exception: pass
-    return out
+    async with httpx.AsyncClient(timeout=3) as c:
+        model, models, server_up = await llm.resolve_model(c)
+    return {"server": server_up, "models": models, "chat_model": model, "embed_model": os.getenv("EMBED_MODEL")}
 
 @app.get("/")
 def home(): return FileResponse("static/index.html")

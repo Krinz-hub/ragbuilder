@@ -263,6 +263,17 @@ def widget_config(bot_id: str):
         "contact_info": b.get("contact_info") or "",
     }
 
+def _source_label(p: dict) -> str:
+    if p.get("is_manual"):
+        return p.get("heading") or "Custom FAQ"
+    heading = (p.get("heading") or "").strip()
+    title = (p.get("title") or "").strip()
+    path = urlparse(p.get("url") or "").path.strip("/")
+    slug = path.split("/")[-1].rsplit(".", 1)[0].replace("-", " ").replace("_", " ").strip().title() if path else "Home"
+    if heading and len(heading) <= 50 and heading.lower() != title.lower():
+        return f"{heading} ({slug})" if slug and slug.lower() not in heading.lower() else heading
+    return f"{title} · {slug}" if title and slug and slug.lower() not in title.lower() else (title or slug)
+
 hits = defaultdict(list)
 @app.post("/api/chat")
 async def chat(c: Chat, req: Request):
@@ -276,6 +287,9 @@ async def chat(c: Chat, req: Request):
         raise HTTPException(404, "Bot not ready")
     if not _origin_allowed(req.headers.get("origin"), bot):
         raise HTTPException(403, "Origin not allowed")
+    if llm.is_smalltalk(c.message):
+        ans = await llm.chat_smalltalk(c.message, c.history, bot["url"], bot=bot)
+        return {"answer": ans, "sources": [], "question_id": None, "answered": True}
     passages = await store.search(c.bot_id, c.message, history=c.history)
     ans = await llm.answer(c.message, c.history, passages, bot["url"], bot=bot)
     is_unanswered = not passages or llm.looks_unanswered(ans)
@@ -286,7 +300,7 @@ async def chat(c: Chat, req: Request):
             key = p["url"] or f"manual:{p['heading']}"
             if key not in seen:
                 seen.add(key)
-                sources.append({"title": p["heading"] if p.get("is_manual") else p["title"], "url": p["url"]})
+                sources.append({"title": _source_label(p), "url": p["url"]})
     return {"answer": ans, "sources": sources, "question_id": qid, "answered": not is_unanswered}
 
 @app.post("/api/feedback")

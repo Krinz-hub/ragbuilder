@@ -80,9 +80,15 @@ input[type=color]{height:42px;padding:3px;cursor:pointer}
  height:430px;overflow:auto;border:3px solid var(--border);padding:14px;
  display:flex;flex-direction:column;gap:12px;background:var(--bg);box-shadow:inset 4px 4px 0 var(--shadow)
 }
-.m{max-width:84%;padding:11px 14px;white-space:pre-wrap;border:3px solid var(--border);box-shadow:4px 4px 0 var(--shadow)}
-.m.u{align-self:flex-end;background:var(--sand);color:var(--navy);font-weight:600}
+.m{max-width:86%;padding:11px 14px;border:3px solid var(--border);box-shadow:4px 4px 0 var(--shadow)}
+.m.u{align-self:flex-end;background:var(--sand);color:var(--navy);font-weight:600;white-space:pre-wrap}
 .m.a{align-self:flex-start;background:var(--panel2);color:var(--ink)}
+.m.a p{margin:0 0 8px}.m.a p:last-of-type{margin-bottom:0}
+.m.a .md-h{display:block;font-family:ui-monospace,monospace;font-size:12px;text-transform:uppercase;letter-spacing:.03em;color:var(--sand);margin:10px 0 4px}
+.m.a .md-h:first-child{margin-top:0}
+.m.a ul,.m.a ol{margin:4px 0 8px;padding-left:20px}.m.a li{margin:3px 0}
+.m.a code.ic{font-family:ui-monospace,monospace;font-size:13px;background:var(--bg);color:var(--sand);padding:1px 5px;border:1.5px solid var(--border)}
+.m.a pre.code{margin:8px 0;padding:10px 12px;font-size:12.5px;line-height:1.45;white-space:pre;overflow:auto}
 .m a,.src{display:block;font-size:12px;color:var(--sand);margin-top:6px;text-decoration:none;font-family:ui-monospace,monospace;font-weight:700}.m a:hover{text-decoration:underline}
 .fb{display:flex;gap:8px;margin-top:8px}
 .fb button{border:2px solid var(--border);background:var(--brown);color:#fff;padding:3px 9px;font-size:12px;cursor:pointer;font-weight:700;box-shadow:2px 2px 0 var(--shadow)}
@@ -313,8 +319,39 @@ function test(){
  }
  f.onsubmit=e=>{e.preventDefault();const q=i.value.trim();i.value='';sendQ(q)};
 }
+function escHtml(s){return s.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;')}
+function inlineMd(s){
+ return escHtml(s).replace(/`([^`]+)`/g,'<code class="ic">$1</code>').replace(/\*\*([^*]+)\*\*/g,'<strong>$1</strong>');
+}
+function renderMd(node,text){
+ const blocks=[];
+ const holder=String(text||'').replace(/```(\w*)[ \t]*\n?([\s\S]*?)```/g,(_,lang,code)=>{
+  const idx=blocks.length;
+  blocks.push(`<pre class="code"><code>${escHtml(code.replace(/\n$/,''))}</code></pre>`);
+  return `\n@@CODE${idx}@@\n`;
+ });
+ const out=[];let listType=null;
+ const closeList=()=>{if(listType){out.push(`</${listType}>`);listType=null}};
+ for(const raw of holder.split('\n')){
+  const ln=raw.trim();
+  const cm=ln.match(/^@@CODE(\d+)@@$/);
+  if(cm){closeList();out.push(blocks[+cm[1]]);continue}
+  if(!ln){closeList();continue}
+  const hm=ln.match(/^#{1,4}\s+(.+)$/);
+  if(hm){closeList();out.push(`<strong class="md-h">${inlineMd(hm[1])}</strong>`);continue}
+  const ulm=ln.match(/^[-*•]\s+(.+)$/);
+  if(ulm){if(listType!=='ul'){closeList();listType='ul';out.push('<ul>')}out.push(`<li>${inlineMd(ulm[1])}</li>`);continue}
+  const olm=ln.match(/^\d+\.\s+(.+)$/);
+  if(olm){if(listType!=='ol'){closeList();listType='ol';out.push('<ol>')}out.push(`<li>${inlineMd(olm[1])}</li>`);continue}
+  closeList();out.push(`<p>${inlineMd(ln)}</p>`);
+ }
+ closeList();
+ const wrap=document.createElement('div');wrap.innerHTML=out.join('')||`<p>${escHtml(String(text||''))}</p>`;
+ node.append(wrap);
+}
 function bubble(m,x){
- const d=el('div','m '+(x.role==='user'?'u':'a'),x.content);
+ const d=el('div','m '+(x.role==='user'?'u':'a'));
+ if(x.role==='user')d.textContent=x.content; else renderMd(d,x.content);
  (x.sources||[]).slice(0,3).forEach(s=>{if(s.url){const a=el('a','','↗ '+s.title);a.href=s.url;a.target='_blank';a.rel='noopener';d.append(a)}else d.append(el('span','src','↗ '+s.title))});
  if(x.role==='assistant'&&x.question_id){
   const fb=el('div','fb');

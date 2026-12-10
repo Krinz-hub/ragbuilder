@@ -14,8 +14,13 @@
     #h{background:${color};color:#1C2242;padding:12px 14px;font-family:ui-monospace,monospace;font-weight:800;text-transform:uppercase;border-bottom:3px solid #090C1A;display:flex;justify-content:space-between;align-items:center;gap:8px}
     #hb{border:2px solid #090C1A;background:#507494;color:#fff;padding:4px 9px;font-size:11px;font-weight:800;text-transform:uppercase;cursor:pointer;box-shadow:2px 2px 0 #090C1A}
     #m{flex:1;overflow:auto;padding:12px;display:flex;flex-direction:column;gap:10px;background:#13172E}
-    .u,.a{max-width:86%;padding:9px 12px;font-size:14px;line-height:1.4;white-space:pre-wrap;border:3px solid #090C1A;box-shadow:4px 4px 0 #090C1A}
-    .u{align-self:flex-end;background:${color};color:#1C2242;font-weight:600}.a{align-self:flex-start;background:#252D54;color:#F6ECE3}
+    .u,.a{max-width:86%;padding:9px 12px;font-size:14px;line-height:1.4;border:3px solid #090C1A;box-shadow:4px 4px 0 #090C1A}
+    .u{align-self:flex-end;background:${color};color:#1C2242;font-weight:600;white-space:pre-wrap}.a{align-self:flex-start;background:#252D54;color:#F6ECE3}
+    .a p{margin:0 0 7px}.a p:last-of-type{margin-bottom:0}
+    .a .md-h{display:block;font-family:ui-monospace,monospace;font-size:11px;text-transform:uppercase;color:#ECCAB1;margin:8px 0 3px}
+    .a ul,.a ol{margin:4px 0 7px;padding-left:18px}.a li{margin:2px 0}
+    .a code.ic{font-family:ui-monospace,monospace;font-size:12px;background:#13172E;color:#ECCAB1;padding:1px 4px;border:1px solid #090C1A}
+    .a pre.code{margin:6px 0;padding:8px 10px;background:#0D1022;color:#ECCAB1;border:2px solid #090C1A;font-family:ui-monospace,monospace;font-size:12px;white-space:pre;overflow:auto}
     .a a,.src{color:#ECCAB1;font-family:ui-monospace,monospace;font-size:12px;display:block;margin-top:5px;text-decoration:none;font-weight:700}.a a:hover{text-decoration:underline}
     .fb{display:flex;gap:6px;margin-top:6px}.fb button{border:2px solid #090C1A;background:#754E3F;padding:2px 8px;font-size:11px;font-weight:700;cursor:pointer;color:#fff;box-shadow:2px 2px 0 #090C1A}
     .fb button.on{background:#667456;color:#fff}
@@ -48,7 +53,34 @@
     applyTheme();
   }).catch(() => {});
 
-  const add = (cls, text) => { const d = document.createElement("div"); d.className = cls; d.textContent = text; m.appendChild(d); m.scrollTop = m.scrollHeight; return d; };
+  const escHtml = (t) => String(t || "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+  const inlineMd = (t) => escHtml(t).replace(/`([^`]+)`/g, '<code class="ic">$1</code>').replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
+  const setAnswer = (node, text) => {
+    const blocks = [];
+    const holder = String(text || "").replace(/```(\w*)[ \t]*\n?([\s\S]*?)```/g, (_, _l, code) => {
+      const idx = blocks.length;
+      blocks.push(`<pre class="code"><code>${escHtml(code.replace(/\n$/, ""))}</code></pre>`);
+      return `\n@@CODE${idx}@@\n`;
+    });
+    const out = []; let listType = null;
+    const closeList = () => { if (listType) { out.push(`</${listType}>`); listType = null; } };
+    for (const raw of holder.split("\n")) {
+      const ln = raw.trim();
+      const cm = ln.match(/^@@CODE(\d+)@@$/);
+      if (cm) { closeList(); out.push(blocks[+cm[1]]); continue; }
+      if (!ln) { closeList(); continue; }
+      const hm = ln.match(/^#{1,4}\s+(.+)$/);
+      if (hm) { closeList(); out.push(`<strong class="md-h">${inlineMd(hm[1])}</strong>`); continue; }
+      const ulm = ln.match(/^[-*•]\s+(.+)$/);
+      if (ulm) { if (listType !== "ul") { closeList(); listType = "ul"; out.push("<ul>"); } out.push(`<li>${inlineMd(ulm[1])}</li>`); continue; }
+      const olm = ln.match(/^\d+\.\s+(.+)$/);
+      if (olm) { if (listType !== "ol") { closeList(); listType = "ol"; out.push("<ol>"); } out.push(`<li>${inlineMd(olm[1])}</li>`); continue; }
+      closeList(); out.push(`<p>${inlineMd(ln)}</p>`);
+    }
+    closeList();
+    node.innerHTML = out.join("") || `<p>${escHtml(text)}</p>`;
+  };
+  const add = (cls, text) => { const d = document.createElement("div"); d.className = cls; if (cls === "u") d.textContent = text; else setAnswer(d, text); m.appendChild(d); m.scrollTop = m.scrollHeight; return d; };
   const ask = async (q) => {
     root.querySelectorAll(".chips").forEach((c) => c.remove());
     add("u", q);
@@ -58,7 +90,7 @@
         body: JSON.stringify({ bot_id: bot, message: q, history }) });
       if (!r.ok) throw new Error(r.status);
       const j = await r.json();
-      w.textContent = j.answer;
+      setAnswer(w, j.answer);
       history.push({ role: "user", content: q }, { role: "assistant", content: j.answer });
       (j.sources || []).slice(0, 3).forEach((x) => {
         if (x.url) { const a = document.createElement("a"); a.href = x.url; a.target = "_blank"; a.rel = "noopener"; a.textContent = "↗ " + x.title; w.appendChild(a); }

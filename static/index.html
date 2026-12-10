@@ -148,6 +148,9 @@ pre{background:#0D1022;color:var(--sand);border:3px solid var(--border);padding:
 </main>
 <script>
 const $=s=>document.querySelector(s);let bots=[],cur=null,tab='test',hist=[],srvUp=false,installedModels=[],activeModel='';
+const _hp=new URLSearchParams(location.hash.slice(1));
+if(['test','custom','docs','stats','install'].includes(_hp.get('tab')))tab=_hp.get('tab');
+if(_hp.get('new')==='1')$('#add').style.display='block';
 let adminKey=localStorage.getItem('rag_admin_key')||'';
 const api=async(p,o={})=>{
  const headers={'Content-Type':'application/json',...(o.headers||{})};
@@ -219,7 +222,7 @@ async function load(){
   cur=null;$('#detail').replaceChildren(el('div','empty','Build a website RAG to start chatting.'));
   return
  }
- if(!cur||!bots.some(b=>b.id===cur)){cur=bots[0].id;tab='test';hist=[];render()}
+ if(!cur||!bots.some(b=>b.id===cur)){cur=bots[0].id;if(!['test','custom','docs','stats','install'].includes(_hp.get('tab')))tab='test';hist=[];render()}
  bots.forEach(b=>{const x=el('button','site');x.setAttribute('aria-current',b.id===cur);
   const t=el('div');t.append(el('b','',b.name||b.url.replace(/^https?:\/\//,'')),el('small','',b.status==='ready'?`${b.pages} pages · ${b.chunks||0} chunks`:b.status==='error'?'Failed':b.status+'…'));
   x.append(t,el('span','dot '+(b.status==='ready'?'ready':b.status==='error'?'error':'busy')));

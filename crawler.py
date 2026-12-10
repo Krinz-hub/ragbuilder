@@ -275,10 +275,12 @@ async def crawl(start: str, max_pages: int = 40, on_progress=None, deep: bool = 
                 break
             raw_u = hi_queue.popleft() if hi_queue else lo_queue.popleft()
             url = _clean_url(raw_u, start)
+            p_u = urlparse(url)
+            seen_key = f"{p_u.netloc.lower()}{p_u.path}{('?' + p_u.query) if p_u.query else ''}"
             dkey = _doc_key(url)
-            if url in seen or (dkey and dkey in seen_docs) or skip_re.search(url) or not rp.can_fetch(UA, url):
+            if seen_key in seen or (dkey and dkey in seen_docs) or skip_re.search(url) or not rp.can_fetch(UA, url):
                 continue
-            seen.add(url)
+            seen.add(seen_key)
             if dkey:
                 seen_docs.add(dkey)
             try:

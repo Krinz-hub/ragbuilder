@@ -119,7 +119,9 @@ async def build(bot_id, url, max_pages, deep=False):
         bot = store.get_bot(bot_id) or {}
         if not bot.get("starters"):
             with store.conn(bot_id) as c:
-                sample_rows = [dict(r) for r in c.execute("select title, heading, text from chunks where bot_id=? limit 8", (bot_id,))]
+                all_rows = [dict(r) for r in c.execute("select url, title, heading, text from chunks where bot_id=?", (bot_id,))]
+            step = max(1, len(all_rows) // 8)
+            sample_rows = all_rows[::step][:8]
             starters = await llm.generate_starters(url, sample_rows)
             if starters:
                 with store.conn(bot_id) as c:

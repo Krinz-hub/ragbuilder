@@ -338,7 +338,7 @@ function renderMd(node,text){
   if(cm){closeList();out.push(blocks[+cm[1]]);continue}
   if(!ln){closeList();continue}
   const hm=ln.match(/^#{1,4}\s+(.+)$/);
-  if(hm){closeList();out.push(`<strong class="md-h">${inlineMd(hm[1])}</strong>`);continue}
+  if(hm){closeList();out.push(`<h4 class="md-h">${inlineMd(hm[1])}</h4>`);continue}
   const ulm=ln.match(/^[-*•]\s+(.+)$/);
   if(ulm){if(listType!=='ul'){closeList();listType='ul';out.push('<ul>')}out.push(`<li>${inlineMd(ulm[1])}</li>`);continue}
   const olm=ln.match(/^\d+\.\s+(.+)$/);

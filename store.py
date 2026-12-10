@@ -496,8 +496,21 @@ async def search(bot_id, query, k=5, history=None, aliases: str = ""):
             if c3[i] > 0.12:
                 ranks[i] = ranks.get(i, 0.0) + 0.35 / (60 + rank)
 
-    top = sorted(ranks, key=lambda i: -ranks[i])[:k]
-    return [rows[i] for i in top]
+    ranked = sorted(ranks, key=lambda i: -ranks[i])
+    picked, per_url, overflow = [], {}, []
+    for i in ranked:
+        u = rows[i].get("url") or f"idx:{i}"
+        cnt = per_url.get(u, 0)
+        if cnt < 2:
+            picked.append(rows[i])
+            per_url[u] = cnt + 1
+            if len(picked) >= k:
+                break
+        else:
+            overflow.append(rows[i])
+    if len(picked) < k:
+        picked.extend(overflow[:k - len(picked)])
+    return picked
 
 def log_question(bot_id: str, q: str, answered: bool) -> int:
     with conn(bot_id) as c:

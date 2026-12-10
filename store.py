@@ -1,5 +1,5 @@
-"""Stage C+D: chunking, SQLite storage, hybrid (BM25 + char-ngram + optional local embeddings) retrieval."""
-import os, re, json, math, hashlib, sqlite3, httpx
+"""Stage C+D: chunking, SQLite storage, hybrid (BM25 + char-ngram + optional local embeddings) retrieval, knowledge & analytics."""
+import os, re, json, math, time, hashlib, sqlite3, httpx
 from collections import Counter
 from urllib.parse import urlparse
 
@@ -11,19 +11,53 @@ def conn():
     c.row_factory = sqlite3.Row
     return c
 
+def _migrate(c, table, col_defs):
+    cols = {r[1] for r in c.execute(f"pragma table_info({table})")}
+    for name, ddl in col_defs.items():
+        if name not in cols:
+            c.execute(f"alter table {table} add column {name} {ddl}")
+
 def init():
     with conn() as c:
         c.execute("pragma journal_mode=WAL")
         c.executescript("""
-        create table if not exists bots(id text primary key, url text, status text, pages int default 0, max_pages int default 40, error text);
-        create table if not exists chunks(id integer primary key autoincrement, bot_id text, url text,
-            title text, heading text, text text, emb text);
+        create table if not exists bots(
+            id text primary key, url text, status text, pages int default 0,
+            max_pages int default 40, error text,
+            name text default '', greeting text default 'Hi! How can I help?',
+            system_prompt text default '', color text default '#1b7a6e',
+            starters text default '[]', allowed_origins text default '',
+            contact_info text default '', refresh_hours int default 0,
+            last_crawled_at real default 0
+        );
+        create table if not exists chunks(
+            id integer primary key autoincrement, bot_id text, url text,
+            title text, heading text, text text, emb text, is_manual int default 0
+        );
         create index if not exists ix_bot on chunks(bot_id);
-        create table if not exists questions(id integer primary key autoincrement, bot_id text, q text, answered int);
+        create table if not exists questions(
+            id integer primary key autoincrement, bot_id text, q text,
+            answered int, feedback int default 0, created_at real default 0
+        );
+        create table if not exists leads(
+            id integer primary key autoincrement, bot_id text, name text,
+            email text, message text, created_at real default 0
+        );
         """)
-        cols = {r[1] for r in c.execute("pragma table_info(bots)")}
-        if "max_pages" not in cols:
-            c.execute("alter table bots add column max_pages int default 40")
+        _migrate(c, "bots", {
+            "max_pages": "int default 40",
+            "name": "text default ''",
+            "greeting": "text default 'Hi! How can I help?'",
+            "system_prompt": "text default ''",
+            "color": "text default '#1b7a6e'",
+            "starters": "text default '[]'",
+            "allowed_origins": "text default ''",
+            "contact_info": "text default ''",
+            "refresh_hours": "int default 0",
+            "last_crawled_at": "real default 0",
+        })
+        _migrate(c, "chunks", {"is_manual": "int default 0"})
+        _migrate(c, "questions", {"feedback": "int default 0", "created_at": "real default 0"})
 
 def chunk_markdown(md: str, max_chars=1200, overlap_chars=160):
     """Split on headings, then size-cap with line overlap inside long sections. Returns [(heading, text)]."""
@@ -76,6 +110,8 @@ async def resolve_embed_model() -> str | None:
 
 async def embed(texts):
     """Local embeddings via OpenAI-compatible /embeddings. Disabled unless an embedding model is configured or locally installed."""
+    if not texts:
+        return []
     model = await resolve_embed_model()
     if not model:
         return None
@@ -99,12 +135,43 @@ async def index_pages(bot_id, pages):
     try:
         embs = await embed([f"{r[2]} > {r[3]}\n{r[4]}" for r in rows])  # contextual chunk text
     except Exception:
-        embs = None  # embedding server down: fall back to local lexical + char-ngram search
+        embs = None
     with conn() as c:
-        c.execute("delete from chunks where bot_id=?", (bot_id,))
-        c.executemany("insert into chunks(bot_id,url,title,heading,text,emb) values(?,?,?,?,?,?)",
-            [(*r, json.dumps(embs[i]) if embs else None) for i, r in enumerate(rows)])
+        c.execute("delete from chunks where bot_id=? and coalesce(is_manual,0)=0", (bot_id,))
+        c.executemany(
+            "insert into chunks(bot_id,url,title,heading,text,emb,is_manual) values(?,?,?,?,?,?,0)",
+            [(*r, json.dumps(embs[i]) if embs else None) for i, r in enumerate(rows)],
+        )
     return len(rows)
+
+async def add_manual_doc(bot_id: str, title: str, text: str, url: str = ""):
+    """Index a customer-authored FAQ or knowledge override that survives site re-crawls."""
+    title = title.strip() or "FAQ"
+    text = text.strip()
+    try:
+        embs = await embed([f"{title}\n{text}"])
+    except Exception:
+        embs = None
+    emb_json = json.dumps(embs[0]) if embs else None
+    with conn() as c:
+        cur = c.execute(
+            "insert into chunks(bot_id,url,title,heading,text,emb,is_manual) values(?,?,?,?,?,?,1)",
+            (bot_id, url.strip(), "Custom FAQ", title, text, emb_json),
+        )
+        return cur.lastrowid
+
+def list_manual_docs(bot_id: str):
+    with conn() as c:
+        return [
+            dict(r) for r in c.execute(
+                "select id, url, title, heading, text from chunks where bot_id=? and coalesce(is_manual,0)=1 order by id desc",
+                (bot_id,),
+            )
+        ]
+
+def delete_manual_doc(bot_id: str, doc_id: int):
+    with conn() as c:
+        c.execute("delete from chunks where bot_id=? and id=? and coalesce(is_manual,0)=1", (bot_id, doc_id))
 
 STOP = set("a an the is are was were be been being to of in on at for and or how what when where who why do does did can could would should may might i you we they he she it my your our their its me us them this that these those with about much many".split())
 FOLLOWUP_RE = re.compile(r"\b(it|its|they|their|them|this|that|these|those)\b", re.I)
@@ -182,7 +249,10 @@ async def search(bot_id, query, k=5, history=None):
 
     bm_body = _bm25(q_toks, [tok(r["text"]) for r in rows])
     bm_meta = _bm25(q_toks, [tok(m) for m in meta_strs])
-    bm = [bm_body[i] + 1.8 * bm_meta[i] for i in range(len(rows))]
+    bm = [
+        (bm_body[i] + 1.8 * bm_meta[i]) * (1.25 if r.get("is_manual") else 1.0)
+        for i, r in enumerate(rows)
+    ]
 
     ranks = {}
     for rank, i in enumerate(sorted(range(len(rows)), key=lambda i: -bm[i])[:30]):
@@ -190,7 +260,7 @@ async def search(bot_id, query, k=5, history=None):
             ranks[i] = ranks.get(i, 0.0) + 1.0 / (60 + rank)
 
     q_emb = None
-    if rows[0]["emb"]:
+    if any(r["emb"] for r in rows):
         try:
             q_emb = (await embed([eff_query]))[0]
         except Exception:
@@ -206,7 +276,6 @@ async def search(bot_id, query, k=5, history=None):
             if sims[i] > 0.30:
                 ranks[i] = ranks.get(i, 0.0) + 1.0 / (60 + rank)
     elif ranks:
-        # Local zero-dep fuzzy signal blended only when lexical match exists
         c3 = _char3_sim(eff_query, [f"{meta_strs[i]} {rows[i]['text'][:600]}" for i in range(len(rows))])
         for rank, i in enumerate(sorted(range(len(rows)), key=lambda i: -c3[i])[:20]):
             if c3[i] > 0.12:
@@ -214,3 +283,82 @@ async def search(bot_id, query, k=5, history=None):
 
     top = sorted(ranks, key=lambda i: -ranks[i])[:k]
     return [rows[i] for i in top]
+
+def log_question(bot_id: str, q: str, answered: bool) -> int:
+    with conn() as c:
+        cur = c.execute(
+            "insert into questions(bot_id,q,answered,feedback,created_at) values(?,?,?,0,?)",
+            (bot_id, q, int(answered), time.time()),
+        )
+        return cur.lastrowid
+
+def record_feedback(question_id: int, score: int):
+    val = 1 if score > 0 else -1
+    with conn() as c:
+        c.execute("update questions set feedback=? where id=?", (val, question_id))
+
+def add_lead(bot_id: str, name: str, email: str, message: str) -> int:
+    with conn() as c:
+        cur = c.execute(
+            "insert into leads(bot_id,name,email,message,created_at) values(?,?,?,?,?)",
+            (bot_id, name.strip(), email.strip(), message.strip(), time.time()),
+        )
+        return cur.lastrowid
+
+def list_leads(bot_id: str):
+    with conn() as c:
+        return [dict(r) for r in c.execute("select id,name,email,message,created_at from leads where bot_id=? order by id desc", (bot_id,))]
+
+def get_analytics(bot_id: str):
+    with conn() as c:
+        q_row = c.execute(
+            "select count(*) as total, coalesce(sum(answered),0) as answered, "
+            "coalesce(sum(case when feedback=1 then 1 else 0 end),0) as helpful, "
+            "coalesce(sum(case when feedback=-1 then 1 else 0 end),0) as unhelpful "
+            "from questions where bot_id=?",
+            (bot_id,),
+        ).fetchone()
+        leads_cnt = c.execute("select count(*) from leads where bot_id=?", (bot_id,)).fetchone()[0]
+        unanswered = [r["q"] for r in c.execute("select q from questions where bot_id=? and answered=0 order by id desc", (bot_id,))]
+    total = q_row["total"]
+    answered = q_row["answered"]
+    rated = q_row["helpful"] + q_row["unhelpful"]
+    return {
+        "total_questions": total,
+        "answered_count": answered,
+        "unanswered_count": total - answered,
+        "answer_rate": round(100 * answered / total, 1) if total else 100.0,
+        "helpful_count": q_row["helpful"],
+        "unhelpful_count": q_row["unhelpful"],
+        "helpful_rate": round(100 * q_row["helpful"] / rated, 1) if rated else None,
+        "leads_count": leads_cnt,
+        "unanswered_questions": unanswered,
+    }
+
+async def eval_retrieval(bot_id: str, sample_limit: int = 12):
+    """Fast 100% local retrieval readiness eval (Hit@5, MRR, and out-of-scope refusal check)."""
+    with conn() as c:
+        rows = [dict(r) for r in c.execute("select id, url, title, heading, text from chunks where bot_id=?", (bot_id,))]
+    if not rows:
+        return {"tested": 0, "hit_at_5": 0.0, "mrr": 0.0, "out_of_scope_pass": True}
+    step = max(1, len(rows) // sample_limit)
+    samples = rows[::step][:sample_limit]
+    hits, rr_sum = 0, 0.0
+    for s in samples:
+        words = [w for w in re.findall(r"\w+", f"{s['heading']} {s['text'][:180]}") if len(w) > 3 and w.lower() not in STOP]
+        probe = " ".join(words[:6])
+        if not probe:
+            continue
+        res = await search(bot_id, probe, k=5)
+        ids = [r["id"] for r in res]
+        if s["id"] in ids:
+            hits += 1
+            rr_sum += 1.0 / (ids.index(s["id"]) + 1)
+    oos = await search(bot_id, "zxqvbnm987654impossibletoken", k=3)
+    n = len(samples) or 1
+    return {
+        "tested": len(samples),
+        "hit_at_5": round(100 * hits / n, 1),
+        "mrr": round(rr_sum / n, 3),
+        "out_of_scope_pass": len(oos) == 0,
+    }

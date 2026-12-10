@@ -1,63 +1,134 @@
-"""Stage C+D: chunking, SQLite storage, hybrid (BM25 + char-ngram + optional local embeddings) retrieval, knowledge & analytics."""
-import os, re, json, math, time, hashlib, sqlite3, httpx
+"""Stage C+D: chunking, per-website SQLite storage, hybrid retrieval, knowledge & analytics."""
+import glob, hashlib, httpx, json, math, os, re, sqlite3, time
 from collections import Counter
 from urllib.parse import urlparse
 
-DB = os.getenv("DB_PATH", "rag.db")
+RAGS_DIR = os.getenv("RAGS_DIR", "rags")
 _EMBED_HINTS = ("embed", "bge-", "minilm")
+_BOT_FILES: dict[str, str] = {}
 
-def conn():
-    c = sqlite3.connect(DB, timeout=30)
+def _site_slug(url: str) -> str:
+    host = urlparse(url).netloc.lower().removeprefix("www.").split(":")[0]
+    return re.sub(r"[^a-z0-9._-]+", "_", host).strip("._") or "site"
+
+def _ensure_schema(c: sqlite3.Connection):
+    c.execute("pragma journal_mode=WAL")
+    c.executescript("""
+    create table if not exists bots(
+        id text primary key, url text, status text, pages int default 0,
+        max_pages int default 40, error text,
+        name text default '', greeting text default 'Hi! How can I help?',
+        system_prompt text default '', color text default '#1b7a6e',
+        starters text default '[]', allowed_origins text default '',
+        contact_info text default '', refresh_hours int default 0,
+        last_crawled_at real default 0, created_at real default 0
+    );
+    create table if not exists chunks(
+        id integer primary key autoincrement, bot_id text, url text,
+        title text, heading text, text text, emb text, is_manual int default 0
+    );
+    create index if not exists ix_bot on chunks(bot_id);
+    create table if not exists questions(
+        id integer primary key autoincrement, bot_id text, q text,
+        answered int, feedback int default 0, created_at real default 0
+    );
+    create table if not exists leads(
+        id integer primary key autoincrement, bot_id text, name text,
+        email text, message text, created_at real default 0
+    );
+    """)
+
+def init():
+    os.makedirs(RAGS_DIR, exist_ok=True)
+
+def db_for(bot_id: str) -> str | None:
+    path = _BOT_FILES.get(bot_id)
+    if path and os.path.exists(path):
+        return path
+    if not os.path.isdir(RAGS_DIR):
+        return None
+    for p in glob.glob(os.path.join(RAGS_DIR, "*.db")):
+        try:
+            with sqlite3.connect(p, timeout=5) as c:
+                if c.execute("select 1 from bots where id=?", (bot_id,)).fetchone():
+                    _BOT_FILES[bot_id] = p
+                    return p
+        except Exception:
+            continue
+    return None
+
+def conn(bot_id: str) -> sqlite3.Connection:
+    path = db_for(bot_id)
+    if not path:
+        raise KeyError(f"Unknown bot: {bot_id}")
+    c = sqlite3.connect(path, timeout=30)
     c.row_factory = sqlite3.Row
     return c
 
-def _migrate(c, table, col_defs):
-    cols = {r[1] for r in c.execute(f"pragma table_info({table})")}
-    for name, ddl in col_defs.items():
-        if name not in cols:
-            c.execute(f"alter table {table} add column {name} {ddl}")
+def create_bot(bot_id: str, url: str, max_pages: int, name: str) -> str:
+    init()
+    slug = _site_slug(url)
+    path = os.path.join(RAGS_DIR, f"{slug}.db")
+    if os.path.exists(path):
+        path = os.path.join(RAGS_DIR, f"{slug}_{bot_id}.db")
+    with sqlite3.connect(path, timeout=30) as c:
+        c.row_factory = sqlite3.Row
+        _ensure_schema(c)
+        c.execute(
+            "insert into bots(id,url,status,max_pages,name,created_at) values(?,?,?,?,?,?)",
+            (bot_id, url, "queued", max_pages, name, time.time()),
+        )
+    _BOT_FILES[bot_id] = path
+    return os.path.basename(path)
 
-def init():
-    with conn() as c:
-        c.execute("pragma journal_mode=WAL")
-        c.executescript("""
-        create table if not exists bots(
-            id text primary key, url text, status text, pages int default 0,
-            max_pages int default 40, error text,
-            name text default '', greeting text default 'Hi! How can I help?',
-            system_prompt text default '', color text default '#1b7a6e',
-            starters text default '[]', allowed_origins text default '',
-            contact_info text default '', refresh_hours int default 0,
-            last_crawled_at real default 0
-        );
-        create table if not exists chunks(
-            id integer primary key autoincrement, bot_id text, url text,
-            title text, heading text, text text, emb text, is_manual int default 0
-        );
-        create index if not exists ix_bot on chunks(bot_id);
-        create table if not exists questions(
-            id integer primary key autoincrement, bot_id text, q text,
-            answered int, feedback int default 0, created_at real default 0
-        );
-        create table if not exists leads(
-            id integer primary key autoincrement, bot_id text, name text,
-            email text, message text, created_at real default 0
-        );
-        """)
-        _migrate(c, "bots", {
-            "max_pages": "int default 40",
-            "name": "text default ''",
-            "greeting": "text default 'Hi! How can I help?'",
-            "system_prompt": "text default ''",
-            "color": "text default '#1b7a6e'",
-            "starters": "text default '[]'",
-            "allowed_origins": "text default ''",
-            "contact_info": "text default ''",
-            "refresh_hours": "int default 0",
-            "last_crawled_at": "real default 0",
-        })
-        _migrate(c, "chunks", {"is_manual": "int default 0"})
-        _migrate(c, "questions", {"feedback": "int default 0", "created_at": "real default 0"})
+def _read_bot(path: str, bot_id: str | None = None) -> dict | None:
+    try:
+        with sqlite3.connect(path, timeout=10) as c:
+            c.row_factory = sqlite3.Row
+            q = (
+                "select b.*, "
+                "(select count(*) from chunks ch where ch.bot_id = b.id) as chunks, "
+                "(select count(*) from chunks ch where ch.bot_id = b.id and coalesce(ch.is_manual,0)=1) as manual_chunks "
+                "from bots b"
+            )
+            r = c.execute(q + (" where b.id=?" if bot_id else " limit 1"), (bot_id,) if bot_id else ()).fetchone()
+            if not r:
+                return None
+            d = dict(r)
+            try:
+                d["starters"] = json.loads(d.get("starters") or "[]")
+            except Exception:
+                d["starters"] = []
+            d["db_file"] = os.path.basename(path)
+            _BOT_FILES[d["id"]] = path
+            return d
+    except Exception:
+        return None
+
+def get_bot(bot_id: str) -> dict | None:
+    path = db_for(bot_id)
+    return _read_bot(path, bot_id) if path else None
+
+def list_bots() -> list[dict]:
+    if not os.path.isdir(RAGS_DIR):
+        return []
+    out = []
+    for p in glob.glob(os.path.join(RAGS_DIR, "*.db")):
+        b = _read_bot(p)
+        if b:
+            out.append(b)
+    out.sort(key=lambda b: b.get("created_at") or 0, reverse=True)
+    return out
+
+def delete_bot(bot_id: str):
+    path = db_for(bot_id)
+    _BOT_FILES.pop(bot_id, None)
+    if not path:
+        return
+    for ext in ("", "-wal", "-shm"):
+        p = path + ext
+        if os.path.exists(p):
+            os.remove(p)
 
 def chunk_markdown(md: str, max_chars=1200, overlap_chars=160):
     """Split on headings, then size-cap with line overlap inside long sections. Returns [(heading, text)]."""
@@ -128,15 +199,15 @@ async def index_pages(bot_id, pages):
         for heading, text in chunk_markdown(md):
             norm = re.sub(r"\s+", " ", text).strip().lower()
             h = hashlib.md5(norm.encode()).hexdigest()
-            if h in seen_chunks:  # skip repeated boilerplate across pages
+            if h in seen_chunks:
                 continue
             seen_chunks.add(h)
             rows.append((bot_id, url, title, heading, text))
     try:
-        embs = await embed([f"{r[2]} > {r[3]}\n{r[4]}" for r in rows])  # contextual chunk text
+        embs = await embed([f"{r[2]} > {r[3]}\n{r[4]}" for r in rows])
     except Exception:
         embs = None
-    with conn() as c:
+    with conn(bot_id) as c:
         c.execute("delete from chunks where bot_id=? and coalesce(is_manual,0)=0", (bot_id,))
         c.executemany(
             "insert into chunks(bot_id,url,title,heading,text,emb,is_manual) values(?,?,?,?,?,?,0)",
@@ -153,7 +224,7 @@ async def add_manual_doc(bot_id: str, title: str, text: str, url: str = ""):
     except Exception:
         embs = None
     emb_json = json.dumps(embs[0]) if embs else None
-    with conn() as c:
+    with conn(bot_id) as c:
         cur = c.execute(
             "insert into chunks(bot_id,url,title,heading,text,emb,is_manual) values(?,?,?,?,?,?,1)",
             (bot_id, url.strip(), "Custom FAQ", title, text, emb_json),
@@ -161,7 +232,7 @@ async def add_manual_doc(bot_id: str, title: str, text: str, url: str = ""):
         return cur.lastrowid
 
 def list_manual_docs(bot_id: str):
-    with conn() as c:
+    with conn(bot_id) as c:
         return [
             dict(r) for r in c.execute(
                 "select id, url, title, heading, text from chunks where bot_id=? and coalesce(is_manual,0)=1 order by id desc",
@@ -170,7 +241,7 @@ def list_manual_docs(bot_id: str):
         ]
 
 def delete_manual_doc(bot_id: str, doc_id: int):
-    with conn() as c:
+    with conn(bot_id) as c:
         c.execute("delete from chunks where bot_id=? and id=? and coalesce(is_manual,0)=1", (bot_id, doc_id))
 
 STOP = set("a an the is are was were be been being to of in on at for and or how what when where who why do does did can could would should may might i you we they he she it my your our their its me us them this that these those with about much many".split())
@@ -235,7 +306,7 @@ def _expand_query(query: str, history: list | None) -> str:
     return query
 
 async def search(bot_id, query, k=5, history=None):
-    with conn() as c:
+    with conn(bot_id) as c:
         rows = [dict(r) for r in c.execute("select * from chunks where bot_id=?", (bot_id,))]
     if not rows:
         return []
@@ -285,20 +356,26 @@ async def search(bot_id, query, k=5, history=None):
     return [rows[i] for i in top]
 
 def log_question(bot_id: str, q: str, answered: bool) -> int:
-    with conn() as c:
+    with conn(bot_id) as c:
         cur = c.execute(
             "insert into questions(bot_id,q,answered,feedback,created_at) values(?,?,?,0,?)",
             (bot_id, q, int(answered), time.time()),
         )
         return cur.lastrowid
 
-def record_feedback(question_id: int, score: int):
+def record_feedback(question_id: int, score: int, bot_id: str | None = None):
     val = 1 if score > 0 else -1
-    with conn() as c:
-        c.execute("update questions set feedback=? where id=?", (val, question_id))
+    if bot_id:
+        with conn(bot_id) as c:
+            c.execute("update questions set feedback=? where id=? and bot_id=?", (val, question_id, bot_id))
+        return
+    for p in glob.glob(os.path.join(RAGS_DIR, "*.db")):
+        with sqlite3.connect(p, timeout=10) as c:
+            if c.execute("update questions set feedback=? where id=?", (val, question_id)).rowcount:
+                return
 
 def add_lead(bot_id: str, name: str, email: str, message: str) -> int:
-    with conn() as c:
+    with conn(bot_id) as c:
         cur = c.execute(
             "insert into leads(bot_id,name,email,message,created_at) values(?,?,?,?,?)",
             (bot_id, name.strip(), email.strip(), message.strip(), time.time()),
@@ -306,11 +383,11 @@ def add_lead(bot_id: str, name: str, email: str, message: str) -> int:
         return cur.lastrowid
 
 def list_leads(bot_id: str):
-    with conn() as c:
+    with conn(bot_id) as c:
         return [dict(r) for r in c.execute("select id,name,email,message,created_at from leads where bot_id=? order by id desc", (bot_id,))]
 
 def get_analytics(bot_id: str):
-    with conn() as c:
+    with conn(bot_id) as c:
         q_row = c.execute(
             "select count(*) as total, coalesce(sum(answered),0) as answered, "
             "coalesce(sum(case when feedback=1 then 1 else 0 end),0) as helpful, "
@@ -337,7 +414,7 @@ def get_analytics(bot_id: str):
 
 async def eval_retrieval(bot_id: str, sample_limit: int = 12):
     """Fast 100% local retrieval readiness eval (Hit@5, MRR, and out-of-scope refusal check)."""
-    with conn() as c:
+    with conn(bot_id) as c:
         rows = [dict(r) for r in c.execute("select id, url, title, heading, text from chunks where bot_id=?", (bot_id,))]
     if not rows:
         return {"tested": 0, "hit_at_5": 0.0, "mrr": 0.0, "out_of_scope_pass": True}

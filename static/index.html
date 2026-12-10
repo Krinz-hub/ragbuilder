@@ -130,7 +130,7 @@ function render(){
  const b=curBot(),D=$('#detail');D.replaceChildren();if(!b)return;
  const h=el('div');h.style.cssText='display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;align-items:center';
  const title=el('div');const hh=el('h2','',b.name||b.url.replace(/^https?:\/\//,''));hh.style.overflowWrap='anywhere';
- title.append(hh,el('small','muted',`${b.url} · Max ${b.max_pages||40} pages · ID ${b.id}`));
+ title.append(hh,el('small','muted',`${b.url} · Max ${b.max_pages||40} pages · rags/${b.db_file||b.id+'.db'}`));
  const acts=el('div');acts.style.cssText='display:flex;gap:6px';
  const rf=el('button','btn sec sm','Re-read site');rf.id='refresh';rf.disabled=busy(b);
  const dl=el('button','btn sec sm','Delete');
@@ -179,7 +179,7 @@ function bubble(m,x){
  if(x.role==='assistant'&&x.question_id){
   const fb=el('div','fb');
   [1,-1].forEach(sc=>{const btn=el('button','',sc>0?'👍 Helpful':'👎 Needs work');btn.type='button';
-   btn.onclick=async()=>{await api('/api/feedback',{method:'POST',body:JSON.stringify({question_id:x.question_id,score:sc})});fb.querySelectorAll('button').forEach(b=>b.classList.remove('on'));btn.classList.add('on')};fb.append(btn)});
+   btn.onclick=async()=>{await api('/api/feedback',{method:'POST',body:JSON.stringify({bot_id:cur,question_id:x.question_id,score:sc})});fb.querySelectorAll('button').forEach(b=>b.classList.remove('on'));btn.classList.add('on')};fb.append(btn)});
   d.append(fb);
  }
  m.append(d);m.scrollTop=m.scrollHeight;return d

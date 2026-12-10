@@ -68,7 +68,7 @@
         [1, -1].forEach((sc) => {
           const btn = document.createElement("button"); btn.type = "button"; btn.textContent = sc > 0 ? "👍" : "👎";
           btn.onclick = () => {
-            fetch(api + "/api/feedback", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ question_id: j.question_id, score: sc }) }).catch(() => {});
+            fetch(api + "/api/feedback", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ bot_id: bot, question_id: j.question_id, score: sc }) }).catch(() => {});
             fb.querySelectorAll("button").forEach((b) => b.classList.remove("on")); btn.classList.add("on");
           };
           fb.appendChild(btn);

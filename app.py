@@ -17,16 +17,14 @@ async def _scheduler():
         await asyncio.sleep(60)
         try:
             now = time.time()
-            with store.conn() as c:
-                due = [
-                    dict(r) for r in c.execute(
-                        "select * from bots where refresh_hours > 0 and status = 'ready' "
-                        "and (last_crawled_at = 0 or (? - last_crawled_at) >= refresh_hours * 3600)",
-                        (now,),
-                    )
-                ]
+            due = [
+                b for b in store.list_bots()
+                if (b.get("refresh_hours") or 0) > 0
+                and b["status"] == "ready"
+                and ((b.get("last_crawled_at") or 0) == 0 or (now - b["last_crawled_at"]) >= b["refresh_hours"] * 3600)
+            ]
             for b in due:
-                with store.conn() as c:
+                with store.conn(b["id"]) as c:
                     c.execute("update bots set status='queued', pages=0, error=null where id=?", (b["id"],))
                 asyncio.create_task(build(b["id"], b["url"], max(1, min(b.get("max_pages") or 40, 200))))
         except Exception:
@@ -79,6 +77,7 @@ class ManualDoc(BaseModel):
 class Feedback(BaseModel):
     question_id: int
     score: int
+    bot_id: str | None = None
 
 class LeadIn(BaseModel):
     bot_id: str
@@ -88,7 +87,7 @@ class LeadIn(BaseModel):
 
 async def build(bot_id, url, max_pages):
     def upd(**kw):
-        with store.conn() as c:
+        with store.conn(bot_id) as c:
             c.execute(f"update bots set {','.join(k+'=?' for k in kw)} where id=?", (*kw.values(), bot_id))
     try:
         upd(status="crawling")
@@ -100,14 +99,6 @@ async def build(bot_id, url, max_pages):
         upd(status="ready", pages=len(pages), last_crawled_at=time.time())
     except Exception as e:
         upd(status="error", error=str(e))
-
-def _bot_dict(r) -> dict:
-    d = dict(r)
-    try:
-        d["starters"] = json.loads(d.get("starters") or "[]")
-    except Exception:
-        d["starters"] = []
-    return d
 
 def _origin_allowed(origin: str | None, bot: dict) -> bool:
     if not origin:
@@ -128,13 +119,6 @@ def _origin_allowed(origin: str | None, bot: dict) -> bool:
 def re_split_hosts(raw: str) -> list[str]:
     return [p.strip().lower().split("://")[-1].split("/")[0].split(":")[0] for p in raw.replace("\n", ",").split(",") if p.strip()]
 
-_BOT_SQL = (
-    "select b.*, "
-    "(select count(*) from chunks c where c.bot_id = b.id) as chunks, "
-    "(select count(*) from chunks c where c.bot_id = b.id and coalesce(c.is_manual,0)=1) as manual_chunks "
-    "from bots b"
-)
-
 @app.post("/api/bots", dependencies=[Depends(require_admin)])
 async def create_bot(b: NewBot, bg: BackgroundTasks):
     if not b.url.startswith("http"):
@@ -142,21 +126,16 @@ async def create_bot(b: NewBot, bg: BackgroundTasks):
     bot_id = uuid.uuid4().hex[:10]
     max_pages = max(1, min(b.max_pages, 200))
     name = b.name.strip() or urlparse(b.url).netloc.removeprefix("www.")
-    with store.conn() as c:
-        c.execute(
-            "insert into bots(id,url,status,max_pages,name) values(?,?,?,?,?)",
-            (bot_id, b.url, "queued", max_pages, name),
-        )
+    db_file = store.create_bot(bot_id, b.url, max_pages, name)
     bg.add_task(build, bot_id, b.url, max_pages)
-    return {"id": bot_id}
+    return {"id": bot_id, "db_file": db_file}
 
 @app.get("/api/bots/{bot_id}", dependencies=[Depends(require_admin)])
 def get_bot(bot_id: str):
-    with store.conn() as c:
-        r = c.execute(_BOT_SQL + " where b.id=?", (bot_id,)).fetchone()
-    if not r:
+    bot = store.get_bot(bot_id)
+    if not bot:
         raise HTTPException(404)
-    return _bot_dict(r)
+    return bot
 
 @app.patch("/api/bots/{bot_id}", dependencies=[Depends(require_admin)])
 def update_bot(bot_id: str, p: BotPatch):
@@ -173,30 +152,26 @@ def update_bot(bot_id: str, p: BotPatch):
     if p.max_pages is not None:
         updates["max_pages"] = max(1, min(p.max_pages, 200))
     if updates:
-        with store.conn() as c:
+        with store.conn(bot_id) as c:
             c.execute(f"update bots set {','.join(k+'=?' for k in updates)} where id=?", (*updates.values(), bot_id))
     return get_bot(bot["id"])
 
 @app.get("/api/bots", dependencies=[Depends(require_admin)])
 def list_bots():
-    with store.conn() as c:
-        return [_bot_dict(r) for r in c.execute(_BOT_SQL + " order by b.rowid desc")]
+    return store.list_bots()
 
 @app.post("/api/bots/{bot_id}/refresh", dependencies=[Depends(require_admin)])
 async def refresh(bot_id: str, bg: BackgroundTasks):
     bot = get_bot(bot_id)
     max_pages = max(1, min(bot.get("max_pages") or 40, 200))
-    with store.conn() as c:
+    with store.conn(bot_id) as c:
         c.execute("update bots set status='queued', pages=0, error=null where id=?", (bot_id,))
     bg.add_task(build, bot_id, bot["url"], max_pages)
     return {"ok": True}
 
 @app.delete("/api/bots/{bot_id}", dependencies=[Depends(require_admin)])
 def delete_bot(bot_id: str):
-    with store.conn() as c:
-        for t in ("chunks", "questions", "leads"):
-            c.execute(f"delete from {t} where bot_id=?", (bot_id,))
-        c.execute("delete from bots where id=?", (bot_id,))
+    store.delete_bot(bot_id)
     return {"ok": True}
 
 @app.get("/api/bots/{bot_id}/docs", dependencies=[Depends(require_admin)])
@@ -225,7 +200,8 @@ def analytics(bot_id: str):
 
 @app.get("/api/bots/{bot_id}/unanswered", dependencies=[Depends(require_admin)])
 def unanswered(bot_id: str):
-    with store.conn() as c:
+    get_bot(bot_id)
+    with store.conn(bot_id) as c:
         return [r["q"] for r in c.execute("select q from questions where bot_id=? and answered=0", (bot_id,))]
 
 @app.get("/api/bots/{bot_id}/leads", dependencies=[Depends(require_admin)])
@@ -242,11 +218,9 @@ async def run_eval(bot_id: str):
 
 @app.get("/api/widget/{bot_id}")
 def widget_config(bot_id: str):
-    with store.conn() as c:
-        r = c.execute("select * from bots where id=?", (bot_id,)).fetchone()
-    if not r:
+    b = store.get_bot(bot_id)
+    if not b:
         raise HTTPException(404)
-    b = _bot_dict(r)
     return {
         "id": b["id"],
         "ready": b["status"] == "ready",
@@ -265,11 +239,9 @@ async def chat(c: Chat, req: Request):
     if len(hits[ip]) >= 20:
         raise HTTPException(429, "Too many requests")
     hits[ip].append(now)
-    with store.conn() as db:
-        r = db.execute("select * from bots where id=?", (c.bot_id,)).fetchone()
-    if not r or r["status"] != "ready":
+    bot = store.get_bot(c.bot_id)
+    if not bot or bot["status"] != "ready":
         raise HTTPException(404, "Bot not ready")
-    bot = _bot_dict(r)
     if not _origin_allowed(req.headers.get("origin"), bot):
         raise HTTPException(403, "Origin not allowed")
     passages = await store.search(c.bot_id, c.message, history=c.history)
@@ -287,14 +259,12 @@ async def chat(c: Chat, req: Request):
 
 @app.post("/api/feedback")
 def feedback(f: Feedback):
-    store.record_feedback(f.question_id, f.score)
+    store.record_feedback(f.question_id, f.score, bot_id=f.bot_id)
     return {"ok": True}
 
 @app.post("/api/leads")
 def create_lead(lead: LeadIn):
-    with store.conn() as db:
-        r = db.execute("select id from bots where id=?", (lead.bot_id,)).fetchone()
-    if not r:
+    if not store.get_bot(lead.bot_id):
         raise HTTPException(404, "Bot not found")
     if "@" not in lead.email:
         raise HTTPException(400, "Valid email required")

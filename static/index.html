@@ -61,10 +61,14 @@ pre{background:var(--ink);color:#e6eef2;padding:12px;border-radius:8px;overflow:
    <h2>Add a website</h2>
    <label for="url">Website address</label><input id="url" type="url" required placeholder="https://example.com">
    <label for="bname">Assistant name (optional)</label><input id="bname" type="text" placeholder="e.g. Support Assistant">
-   <label for="max">Pages to read (max <span id="maxCap">200</span>)</label><input id="max" type="number" min="1" max="200" value="40">
-   <label style="display:flex;gap:8px;align-items:flex-start;cursor:pointer;color:var(--ink);margin:10px 0 6px">
+   <label for="max">Pages to read (<span id="maxLabel">max <span id="maxCap">200</span></span>)</label><input id="max" type="number" min="1" max="200" value="40">
+   <label style="display:flex;gap:8px;align-items:flex-start;cursor:pointer;color:var(--ink);margin:10px 0 4px">
     <input id="deep" type="checkbox" style="width:auto;margin-top:3px">
     <span><strong>Deep crawler</strong><br><small class="muted">Read PDFs, nested sitemaps/feeds, hidden JSON-LD &amp; extra articles (up to 500 pages)</small></span>
+   </label>
+   <label style="display:flex;gap:8px;align-items:flex-start;cursor:pointer;color:var(--ink);margin:6px 0 6px">
+    <input id="unlim" type="checkbox" style="width:auto;margin-top:3px">
+    <span><strong>No page &amp; depth limit</strong><br><small class="muted">Crawl entire reachable host until complete (you can Stop &amp; index anytime)</small></span>
    </label>
    <p class="muted" style="font-size:13px">Only add sites you own or have permission to read.</p>
    <button class="btn" id="go">Build chatbot</button>
@@ -112,10 +116,18 @@ async function load(){
  if(cur)renderPipe();
  if(bots.some(busy))setTimeout(load,1500);
 }
-$('#deep').onchange=()=>{const d=$('#deep').checked;$('#max').max=d?500:200;$('#maxCap').textContent=d?'500':'200';if(d&&+$('#max').value===40)$('#max').value=100;else if(!d&&+$('#max').value>200)$('#max').value=200};
+function syncAddLimits(){
+ const d=$('#deep').checked,u=$('#unlim').checked;
+ $('#max').disabled=u;
+ $('#max').max=d?500:200;
+ $('#maxCap').textContent=d?'500':'200';
+ $('#maxLabel').innerHTML=u?'unlimited':`max <span id="maxCap">${d?500:200}</span>`;
+ if(!u){if(d&&+$('#max').value===40)$('#max').value=100;else if(!d&&+$('#max').value>200)$('#max').value=200}
+}
+$('#deep').onchange=syncAddLimits;$('#unlim').onchange=syncAddLimits;
 $('#add').onsubmit=async e=>{e.preventDefault();$('#go').disabled=true;
- try{const r=await api('/api/bots',{method:'POST',body:JSON.stringify({url:$('#url').value,name:$('#bname').value,max_pages:+$('#max').value,deep:$('#deep').checked})});
-  cur=r.id;tab='test';hist=[];$('#url').value='';$('#bname').value='';$('#deep').checked=false;$('#max').max=200;$('#max').value=40;$('#maxCap').textContent='200';await load();render()}catch(x){alert('Could not start: '+(x.message||'check the address.'))}
+ try{const u=$('#unlim').checked,r=await api('/api/bots',{method:'POST',body:JSON.stringify({url:$('#url').value,name:$('#bname').value,max_pages:u?0:+$('#max').value,deep:$('#deep').checked,unlimited:u})});
+  cur=r.id;tab='test';hist=[];$('#url').value='';$('#bname').value='';$('#deep').checked=false;$('#unlim').checked=false;$('#max').value=40;syncAddLimits();await load();render()}catch(x){alert('Could not start: '+(x.message||'check the address.'))}
  $('#go').disabled=false};
 
 function stage(b){return b.status==='ready'?3:b.status==='indexing'?2:b.status==='error'?-1:1}
@@ -127,6 +139,7 @@ function renderPipe(){
   d.replaceChildren(el('strong','',label),document.createTextNode(sub[i]))});
  const st=$('#state');if(st){st.textContent=b.status==='error'?(b.error||'Failed'):'';st.className=b.status==='error'?'err':'muted'}
  const rf=$('#refresh');if(rf)rf.disabled=busy(b);
+ const sp=$('#stopBtn');if(sp)sp.style.display=b.status==='crawling'?'inline-block':'none';
  const tb=$('#tabs'),bd=$('#body');
  if(b.status==='ready'&&tb&&!tb.dataset.on){tb.dataset.on=1;tabs()}
  else if(b.status!=='ready'&&tb){delete tb.dataset.on;tb.replaceChildren();bd&&bd.replaceChildren()}
@@ -135,13 +148,16 @@ function render(){
  const b=curBot(),D=$('#detail');D.replaceChildren();if(!b)return;
  const h=el('div');h.style.cssText='display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;align-items:center';
  const title=el('div');const hh=el('h2','',b.name||b.url.replace(/^https?:\/\//,''));hh.style.overflowWrap='anywhere';
- title.append(hh,el('small','muted',`${b.url} · ${b.deep?'Deep · ':''}Max ${b.max_pages||40} pages · rags/${b.db_file||b.id+'.db'}`));
+ const limitTxt=b.max_pages===0?'Unlimited pages':`Max ${b.max_pages||40} pages`;
+ title.append(hh,el('small','muted',`${b.url} · ${b.deep?'Deep · ':''}${limitTxt} · rags/${b.db_file||b.id+'.db'}`));
  const acts=el('div');acts.style.cssText='display:flex;gap:6px';
+ const sp=el('button','btn sec sm','Stop & index');sp.id='stopBtn';sp.style.display=b.status==='crawling'?'inline-block':'none';
+ sp.onclick=async()=>{sp.disabled=true;await api(`/api/bots/${b.id}/stop`,{method:'POST'})};
  const rf=el('button','btn sec sm','Re-read site');rf.id='refresh';rf.disabled=busy(b);
  const dl=el('button','btn sec sm','Delete');
  rf.onclick=async()=>{await api(`/api/bots/${b.id}/refresh`,{method:'POST'});hist=[];if($('#tabs'))delete $('#tabs').dataset.on;$('#tabs')?.replaceChildren();$('#body')?.replaceChildren();load()};
  dl.onclick=async()=>{if(confirm('Delete this chatbot and its data?')){await api('/api/bots/'+b.id,{method:'DELETE'});document.querySelectorAll('[data-rag-widget]').forEach(n=>n.remove());cur=null;load()}};
- acts.append(rf,dl);h.append(title,acts);
+ acts.append(sp,rf,dl);h.append(title,acts);
  const pipe=el('div','pipe');pipe.id='pipe';pipe.append(el('div'),el('div'),el('div'));
  const st=el('p','muted');st.id='state';const tb=el('div','tabs');tb.id='tabs';tb.setAttribute('role','tablist');
  const body=el('div');body.id='body';D.append(h,pipe,st,tb,body);renderPipe();
@@ -209,19 +225,24 @@ function custom(){
  g2.append(dd1,dd2);
  const g3=el('div','grid2');
  const rh=el('select');[[0,'Manual re-read only'],[24,'Auto re-read every 24 hours'],[168,'Auto re-read weekly']].forEach(([v,l])=>{const o=el('option','',l);o.value=v;if((b.refresh_hours||0)===v)o.selected=true;rh.append(o)});
- const mp=el('input');mp.type='number';mp.min=1;mp.max=b.deep?500:200;mp.value=b.max_pages||40;
+ const isUnlim=b.max_pages===0;
+ const mp=el('input');mp.type='number';mp.min=1;mp.max=b.deep?500:200;mp.value=isUnlim?40:(b.max_pages||40);mp.disabled=isUnlim;
  const dd3=el('div');dd3.append(el('label','','Scheduled refresh'),rh);
  const dd4=el('div');dd4.append(el('label','','Max pages'),mp);
  g3.append(dd3,dd4);
  const dpWrap=el('label');dpWrap.style.cssText='display:flex;gap:8px;align-items:center;color:var(--ink);cursor:pointer;margin-top:10px';
  const dp=el('input');dp.type='checkbox';dp.checked=!!b.deep;dp.style.width='auto';
  dp.onchange=()=>{mp.max=dp.checked?500:200};
- dpWrap.append(dp,document.createTextNode('Deep crawler (PDFs, nested sitemaps/feeds, hidden JSON-LD & articles — click Re-read site after saving)'));
+ dpWrap.append(dp,document.createTextNode('Deep crawler (PDFs, nested sitemaps/feeds, hidden JSON-LD & articles)'));
+ const ulWrap=el('label');ulWrap.style.cssText='display:flex;gap:8px;align-items:center;color:var(--ink);cursor:pointer;margin-top:6px';
+ const ul=el('input');ul.type='checkbox';ul.checked=isUnlim;ul.style.width='auto';
+ ul.onchange=()=>{mp.disabled=ul.checked};
+ ulWrap.append(ul,document.createTextNode('No page & depth limit (click Re-read site after saving)'));
  const sv=el('button','btn','Save settings');sv.style.marginTop='12px';
  const msg=el('span','muted');msg.style.marginLeft='10px';
- f.append(g1,el('label','','Greeting message'),gr,el('label','','Custom assistant instructions'),sp,el('label','','Starter questions (one per line)'),st,g2,g3,dpWrap,sv,msg);
+ f.append(g1,el('label','','Greeting message'),gr,el('label','','Custom assistant instructions'),sp,el('label','','Starter questions (one per line)'),st,g2,g3,dpWrap,ulWrap,sv,msg);
  f.onsubmit=async e=>{e.preventDefault();sv.disabled=true;
-  const updated=await api(`/api/bots/${b.id}`,{method:'PATCH',body:JSON.stringify({name:n.value,color:c.value,greeting:gr.value,system_prompt:sp.value,starters:st.value.split('\n').filter(Boolean),allowed_origins:ao.value,contact_info:ci.value,refresh_hours:+rh.value,max_pages:+mp.value,deep:dp.checked})});
+  const updated=await api(`/api/bots/${b.id}`,{method:'PATCH',body:JSON.stringify({name:n.value,color:c.value,greeting:gr.value,system_prompt:sp.value,starters:st.value.split('\n').filter(Boolean),allowed_origins:ao.value,contact_info:ci.value,refresh_hours:+rh.value,max_pages:ul.checked?0:+mp.value,deep:dp.checked,unlimited:ul.checked})});
   bots=bots.map(x=>x.id===updated.id?updated:x);sv.disabled=false;msg.textContent='Saved!';setTimeout(()=>msg.textContent='',2000);load()};
  B.append(f);
 }

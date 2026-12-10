@@ -2,7 +2,7 @@
 import asyncio, html as html_lib, io, json, os, re, hashlib
 from collections import deque
 from html.parser import HTMLParser
-from urllib.parse import urlparse, urljoin
+from urllib.parse import urlparse, urljoin, parse_qsl, urlencode, urlunparse
 from urllib.robotparser import RobotFileParser
 import httpx, trafilatura
 
@@ -58,7 +58,7 @@ def _extract_jsonld(html: str) -> list[str]:
             continue
     return lines
 
-def _extract_hidden_supplement(html: str, existing_md: str) -> str:
+def _extract_hidden_supplement(html: str, existing_md: str, unlimited: bool = False) -> str:
     extra: list[str] = []
     jsonld = _extract_jsonld(html)
     if jsonld:
@@ -75,10 +75,11 @@ def _extract_hidden_supplement(html: str, existing_md: str) -> str:
         if len(ln) >= 25 and ln[:35].lower() not in norm_existing:
             missed.append(ln)
     if missed:
-        extra.append("### Additional Page Content\n" + "\n".join(dict.fromkeys(missed[:120])))
+        items = list(dict.fromkeys(missed))
+        extra.append("### Additional Page Content\n" + "\n".join(items if unlimited else items[:120]))
     return "\n\n".join(extra)
 
-def extract(html: str, deep: bool = False):
+def extract(html: str, deep: bool = False, unlimited: bool = False):
     md = trafilatura.extract(html, output_format="markdown", include_tables=True,
                              favor_recall=True, include_comments=False) or ""
     meta = trafilatura.extract_metadata(html)
@@ -88,7 +89,7 @@ def extract(html: str, deep: bool = False):
         if m:
             title = html_lib.unescape(re.sub(r"\s+", " ", m.group(1))).strip()
     if deep:
-        supp = _extract_hidden_supplement(html, md)
+        supp = _extract_hidden_supplement(html, md, unlimited=unlimited)
         if supp:
             md = (md + "\n\n" + supp).strip()
     return title.strip(), md.strip()
@@ -137,7 +138,20 @@ def _discover_links(html: str, base_url: str, allowed_hosts: set[str], deep: boo
                 out.append(link)
     return out
 
-async def _seed_discovery(c: httpx.AsyncClient, origin: str, allowed_hosts: set[str], robots_text: str, deep: bool) -> list[str]:
+_TRACK_PARAMS = {"fbclid", "gclid", "mc_cid", "mc_eid"}
+
+def _clean_url(url: str, fallback: str) -> str:
+    u = url.split("#")[0].strip()
+    if not u:
+        return fallback
+    p = urlparse(u)
+    if p.query:
+        q = [(k, v) for k, v in parse_qsl(p.query, keep_blank_values=True)
+             if not k.lower().startswith("utm_") and k.lower() not in _TRACK_PARAMS]
+        u = urlunparse((p.scheme, p.netloc, p.path, p.params, urlencode(q), ""))
+    return u.rstrip("/") or fallback
+
+async def _seed_discovery(c: httpx.AsyncClient, origin: str, allowed_hosts: set[str], robots_text: str, deep: bool, unlimited: bool = False) -> list[str]:
     seeds: list[str] = []
     sitemaps = [origin + "/sitemap.xml"]
     if deep:
@@ -148,7 +162,8 @@ async def _seed_discovery(c: httpx.AsyncClient, origin: str, allowed_hosts: set[
                 if urlparse(sm).netloc in allowed_hosts:
                     sitemaps.append(sm)
     seen_sm, sm_queue = set(), deque(dict.fromkeys(sitemaps))
-    while sm_queue and len(seen_sm) < (15 if deep else 1):
+    sm_cap = None if (deep and unlimited) else (15 if deep else 1)
+    while sm_queue and (sm_cap is None or len(seen_sm) < sm_cap):
         sm_url = sm_queue.popleft()
         if sm_url in seen_sm:
             continue
@@ -180,11 +195,13 @@ async def _seed_discovery(c: httpx.AsyncClient, origin: str, allowed_hosts: set[
                 continue
     return seeds
 
-async def crawl(start: str, max_pages: int = 40, on_progress=None, deep: bool = False):
+async def crawl(start: str, max_pages: int = 40, on_progress=None, deep: bool = False, stop_check=None):
+    """Crawl site starting at `start`. `max_pages <= 0` disables page and depth caps."""
     u0 = urlparse(start); host = u0.netloc; bare = host.removeprefix("www.")
     allowed_hosts = {host, bare, "www." + bare}
     origin = f"{u0.scheme}://{host}"
     pages, seen, hashes = [], set(), set()
+    unlimited = max_pages <= 0
     skip_re = SKIP_STATIC if deep else SKIP_STD
     delay = 0.05 if deep else 0.15
 
@@ -201,10 +218,12 @@ async def crawl(start: str, max_pages: int = 40, on_progress=None, deep: bool = 
         except Exception:
             rp.parse([])
         queue = deque([start])
-        queue.extend(await _seed_discovery(c, origin, allowed_hosts, robots_text, deep))
+        queue.extend(await _seed_discovery(c, origin, allowed_hosts, robots_text, deep, unlimited=unlimited))
 
-        while queue and len(pages) < max_pages:
-            url = queue.popleft().split("#")[0].rstrip("/") or start
+        while queue and (unlimited or len(pages) < max_pages):
+            if stop_check and stop_check():
+                break
+            url = _clean_url(queue.popleft(), start)
             if url in seen or skip_re.search(url) or not rp.can_fetch(UA, url):
                 continue
             seen.add(url)
@@ -213,7 +232,7 @@ async def crawl(start: str, max_pages: int = 40, on_progress=None, deep: bool = 
                 if r.status_code >= 400:
                     continue
                 ctype = r.headers.get("content-type", "").lower()
-                final_url = str(r.url).rstrip("/") or url
+                final_url = _clean_url(str(r.url), url)
 
                 if deep and ("application/pdf" in ctype or url.lower().endswith(".pdf")):
                     if len(r.content) <= 15_000_000:
@@ -227,10 +246,10 @@ async def crawl(start: str, max_pages: int = 40, on_progress=None, deep: bool = 
                     html = ""
                 elif "html" in ctype:
                     html = r.text
-                    title, md = extract(html, deep=deep)
+                    title, md = extract(html, deep=deep, unlimited=unlimited)
                     if len(md) < 200 and (os.getenv("USE_PLAYWRIGHT") or deep):
                         try:
-                            html = await render_js(url); title, md = extract(html, deep=deep)
+                            html = await render_js(url); title, md = extract(html, deep=deep, unlimited=unlimited)
                         except Exception:
                             pass
                 else:

@@ -26,8 +26,8 @@ async def _scheduler():
             for b in due:
                 with store.conn(b["id"]) as c:
                     c.execute("update bots set status='queued', pages=0, error=null where id=?", (b["id"],))
-                cap = 500 if b.get("deep") else 200
-                asyncio.create_task(build(b["id"], b["url"], max(1, min(b.get("max_pages") or 40, cap)), bool(b.get("deep"))))
+                mp = _clamp_pages(b.get("max_pages"), bool(b.get("deep")))
+                asyncio.create_task(build(b["id"], b["url"], mp, bool(b.get("deep"))))
         except Exception:
             pass
 
@@ -49,11 +49,20 @@ def require_admin(x_admin_key: str | None = Header(default=None)):
     if key and x_admin_key != key:
         raise HTTPException(401, "Admin key required")
 
+_stop_flags: set[str] = set()
+
+def _clamp_pages(val: int | None, deep: bool, unlimited: bool = False) -> int:
+    if unlimited or (val is not None and val <= 0):
+        return 0
+    v = 40 if val is None else val
+    return max(1, min(v, 500 if deep else 200))
+
 class NewBot(BaseModel):
     url: str
     max_pages: int = 40
     name: str = ""
     deep: bool = False
+    unlimited: bool = False
 
 class BotPatch(BaseModel):
     name: str | None = None
@@ -66,6 +75,7 @@ class BotPatch(BaseModel):
     refresh_hours: int | None = None
     max_pages: int | None = None
     deep: bool | None = None
+    unlimited: bool | None = None
 
 class Chat(BaseModel):
     bot_id: str
@@ -89,12 +99,16 @@ class LeadIn(BaseModel):
     message: str = ""
 
 async def build(bot_id, url, max_pages, deep=False):
+    _stop_flags.discard(bot_id)
     def upd(**kw):
         with store.conn(bot_id) as c:
             c.execute(f"update bots set {','.join(k+'=?' for k in kw)} where id=?", (*kw.values(), bot_id))
     try:
         upd(status="crawling")
-        pages = await crawler.crawl(url, max_pages, on_progress=lambda n: upd(pages=n), deep=deep)
+        pages = await crawler.crawl(
+            url, max_pages, on_progress=lambda n: upd(pages=n),
+            deep=deep, stop_check=lambda: bot_id in _stop_flags,
+        )
         if not pages:
             raise RuntimeError("No readable content found (try USE_PLAYWRIGHT=1)")
         upd(status="indexing")
@@ -102,6 +116,8 @@ async def build(bot_id, url, max_pages, deep=False):
         upd(status="ready", pages=len(pages), last_crawled_at=time.time())
     except Exception as e:
         upd(status="error", error=str(e))
+    finally:
+        _stop_flags.discard(bot_id)
 
 def _origin_allowed(origin: str | None, bot: dict) -> bool:
     if not origin:
@@ -127,8 +143,7 @@ async def create_bot(b: NewBot, bg: BackgroundTasks):
     if not b.url.startswith("http"):
         raise HTTPException(400, "URL must start with http(s)")
     bot_id = uuid.uuid4().hex[:10]
-    cap = 500 if b.deep else 200
-    max_pages = max(1, min(b.max_pages, cap))
+    max_pages = _clamp_pages(b.max_pages, b.deep, b.unlimited)
     name = b.name.strip() or urlparse(b.url).netloc.removeprefix("www.")
     db_file = store.create_bot(bot_id, b.url, max_pages, name, deep=b.deep)
     bg.add_task(build, bot_id, b.url, max_pages, b.deep)
@@ -155,9 +170,12 @@ def update_bot(bot_id: str, p: BotPatch):
         updates["refresh_hours"] = max(0, min(p.refresh_hours, 720))
     if p.deep is not None:
         updates["deep"] = int(p.deep)
-    if p.max_pages is not None:
+    if p.unlimited is True:
+        updates["max_pages"] = 0
+    elif p.max_pages is not None or p.unlimited is False:
         is_deep = p.deep if p.deep is not None else bool(bot.get("deep"))
-        updates["max_pages"] = max(1, min(p.max_pages, 500 if is_deep else 200))
+        val = p.max_pages if p.max_pages is not None else (40 if p.unlimited is False and (bot.get("max_pages") or 0) == 0 else bot.get("max_pages"))
+        updates["max_pages"] = _clamp_pages(val, is_deep)
     if updates:
         with store.conn(bot_id) as c:
             c.execute(f"update bots set {','.join(k+'=?' for k in updates)} where id=?", (*updates.values(), bot_id))
@@ -171,10 +189,16 @@ def list_bots():
 async def refresh(bot_id: str, bg: BackgroundTasks):
     bot = get_bot(bot_id)
     is_deep = bool(bot.get("deep"))
-    max_pages = max(1, min(bot.get("max_pages") or 40, 500 if is_deep else 200))
+    max_pages = _clamp_pages(bot.get("max_pages"), is_deep)
     with store.conn(bot_id) as c:
         c.execute("update bots set status='queued', pages=0, error=null where id=?", (bot_id,))
     bg.add_task(build, bot_id, bot["url"], max_pages, is_deep)
+    return {"ok": True}
+
+@app.post("/api/bots/{bot_id}/stop", dependencies=[Depends(require_admin)])
+def stop_crawl(bot_id: str):
+    get_bot(bot_id)
+    _stop_flags.add(bot_id)
     return {"ok": True}
 
 @app.delete("/api/bots/{bot_id}", dependencies=[Depends(require_admin)])

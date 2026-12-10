@@ -6,14 +6,15 @@
 h1,h2,h3{font-family:Georgia,"Iowan Old Style",serif;font-weight:600;margin:0}
 button,input,textarea,select{font:inherit;color:inherit}
 :focus-visible{outline:2px solid var(--acc);outline-offset:2px}
-header{padding:16px 24px;border-bottom:1px solid var(--line);background:var(--panel);display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap}
+header{padding:14px 24px;border-bottom:1px solid var(--line);background:var(--panel);display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap}
 header h1{font-size:20px}
 .hdr-r{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
 #health{font-size:13px;padding:4px 10px;border-radius:99px;background:var(--accbg);color:var(--acc)}#health.bad{background:var(--badbg);color:var(--bad)}
-main{display:grid;grid-template-columns:320px 1fr;gap:20px;max-width:1160px;margin:20px auto;padding:0 16px}
-@media(max-width:800px){main{grid-template-columns:1fr}}
+main{display:grid;grid-template-columns:310px 1fr;gap:20px;max-width:1200px;margin:20px auto;padding:0 16px;align-items:start}
+@media(max-width:820px){main{grid-template-columns:1fr}}
 .panel{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:16px}
-.panel+.panel{margin-top:16px}
+.panel+.panel{margin-top:14px}
+.side-hdr{display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:10px}
 label{display:block;font-size:13px;color:var(--mute);margin:10px 0 4px}
 input[type=text],input[type=url],input[type=number],input[type=color],input[type=password],textarea,select{width:100%;padding:8px 10px;border:1px solid var(--line);border-radius:6px;background:#fff}
 input[type=color]{height:38px;padding:3px}
@@ -24,15 +25,15 @@ input[type=color]{height:38px;padding:3px}
 .site:hover{background:var(--paper)}.site[aria-current=true]{background:var(--accbg);border-color:var(--acc)}
 .site b{display:block;overflow-wrap:anywhere;font-weight:600}.site small{color:var(--mute)}
 .dot{width:9px;height:9px;border-radius:50%;background:var(--line);flex:none;margin-top:7px}.dot.ready{background:var(--acc)}.dot.error{background:var(--bad)}.dot.busy{background:#c98a14}
-.pipe{display:flex;gap:0;margin:14px 0;border:1px solid var(--line);border-radius:8px;overflow:hidden}
+.pipe{display:flex;gap:0;margin:12px 0;border:1px solid var(--line);border-radius:8px;overflow:hidden}
 .pipe div{flex:1;padding:10px 12px;font-size:13px;color:var(--mute);background:var(--paper);border-right:1px solid var(--line)}.pipe div:last-child{border:0}
 .pipe div.on{background:var(--ink);color:#fff}.pipe div.done{background:var(--accbg);color:var(--acc)}.pipe div.bad{background:var(--badbg);color:var(--bad)}
 .pipe strong{display:block;font-size:14px}
-.tabs{display:flex;gap:4px;border-bottom:1px solid var(--line);margin:16px 0 14px;flex-wrap:wrap}
+.tabs{display:flex;gap:4px;border-bottom:1px solid var(--line);margin:14px 0;flex-wrap:wrap}
 .tabs button{border:0;background:none;padding:8px 12px;cursor:pointer;color:var(--mute);border-bottom:2px solid transparent;margin-bottom:-1px}
 .tabs button[aria-selected=true]{color:var(--ink);border-color:var(--acc);font-weight:600}
-#msgs{height:320px;overflow:auto;border:1px solid var(--line);border-radius:8px;padding:10px;display:flex;flex-direction:column;gap:8px;background:var(--paper)}
-.m{max-width:85%;padding:8px 11px;border-radius:10px;white-space:pre-wrap}.m.u{align-self:flex-end;background:var(--ink);color:#fff}.m.a{align-self:flex-start;background:#fff;border:1px solid var(--line)}
+#msgs{height:430px;overflow:auto;border:1px solid var(--line);border-radius:8px;padding:12px;display:flex;flex-direction:column;gap:10px;background:var(--paper)}
+.m{max-width:85%;padding:9px 12px;border-radius:10px;white-space:pre-wrap}.m.u{align-self:flex-end;background:var(--ink);color:#fff}.m.a{align-self:flex-start;background:#fff;border:1px solid var(--line)}
 .m a,.src{display:block;font-size:12px;color:var(--acc);margin-top:4px}
 .fb{display:flex;gap:6px;margin-top:6px}.fb button{border:1px solid var(--line);background:var(--paper);border-radius:5px;padding:2px 8px;font-size:12px;cursor:pointer}
 .fb button.on{background:var(--acc);color:#fff;border-color:var(--acc)}
@@ -53,12 +54,17 @@ pre{background:var(--ink);color:#e6eef2;padding:12px;border-radius:8px;overflow:
  <div class="hdr-r">
   <button id="authBtn" class="btn sec sm" style="display:none">Set Admin Key</button>
   <span id="health">Checking local model…</span>
+  <button id="srvBtn" class="btn sm" style="display:none">Start server</button>
  </div>
 </header>
 <main>
  <aside>
-  <form class="panel" id="add">
-   <h2>Add a website</h2>
+  <div class="panel">
+   <div class="side-hdr"><h2>Your RAGs</h2><button id="newBtn" class="btn sm" type="button">+ New RAG</button></div>
+   <div id="list"><p class="muted">No RAGs built yet.</p></div>
+  </div>
+  <form class="panel" id="add" style="display:none">
+   <div class="side-hdr"><h2>Build new RAG</h2><button id="closeAdd" class="btn sec sm" type="button">Hide</button></div>
    <label for="url">Website address</label><input id="url" type="url" required placeholder="https://example.com">
    <label for="bname">Assistant name (optional)</label><input id="bname" type="text" placeholder="e.g. Support Assistant">
    <label for="max">Pages to read (<span id="maxLabel">max <span id="maxCap">200</span></span>)</label><input id="max" type="number" min="1" max="200" value="40">
@@ -71,14 +77,13 @@ pre{background:var(--ink);color:#e6eef2;padding:12px;border-radius:8px;overflow:
     <span><strong>No page &amp; depth limit</strong><br><small class="muted">Crawl entire reachable host until complete (you can Stop &amp; index anytime)</small></span>
    </label>
    <p class="muted" style="font-size:13px">Only add sites you own or have permission to read.</p>
-   <button class="btn" id="go">Build chatbot</button>
+   <button class="btn" id="go">Build RAG</button>
   </form>
-  <div class="panel"><h2 style="margin-bottom:8px">Your sites</h2><div id="list"><p class="muted">No sites yet.</p></div></div>
  </aside>
- <section class="panel" id="detail"><div class="empty">Add a website to create its chatbot.</div></section>
+ <section class="panel" id="detail"><div class="empty">Select a RAG on the left to chat, or click + New RAG to build one.</div></section>
 </main>
 <script>
-const $=s=>document.querySelector(s);let bots=[],cur=null,tab='test',hist=[];
+const $=s=>document.querySelector(s);let bots=[],cur=null,tab='test',hist=[],srvUp=false;
 let adminKey=localStorage.getItem('rag_admin_key')||'';
 const api=async(p,o={})=>{
  const headers={'Content-Type':'application/json',...(o.headers||{})};
@@ -95,24 +100,45 @@ const busy=b=>['queued','crawling','indexing'].includes(b.status);
 const curBot=()=>bots.find(x=>x.id===cur);
 
 $('#authBtn').onclick=()=>{const k=prompt('Enter ADMIN_KEY:',adminKey);if(k!==null){adminKey=k;localStorage.setItem('rag_admin_key',k);load()}};
+$('#newBtn').onclick=()=>{$('#add').style.display='block';$('#url').focus()};
+$('#closeAdd').onclick=()=>{$('#add').style.display='none'};
 
-async function health(){
- const h=await api('/api/health').catch(()=>null),box=$('#health');box.className='';
+function renderHealth(h){
+ const box=$('#health'),sb=$('#srvBtn');box.className='';
  if(h&&h.auth_required)$('#authBtn').style.display='inline-block';
- if(!h||!h.server){box.className='bad';box.textContent='Local model server not running: run ./start.sh';return}
+ srvUp=!!(h&&h.server);
+ sb.style.display='inline-block';sb.disabled=false;
+ sb.className=srvUp?'btn sec sm':'btn sm';
+ sb.textContent=srvUp?'Stop server':'Start server';
+ if(!srvUp){box.className='bad';box.textContent='Local model server stopped';return}
  const miss=[h.chat_model,h.embed_model].filter(m=>m&&!h.models.some(x=>x===m||x.startsWith(m+':')||m.startsWith(x+':')));
  if(miss.length){box.className='bad';box.textContent='Missing model: ollama pull '+miss[0]}
  else box.textContent=`Local model ready · ${h.chat_model} (${h.embed_model||'BM25'})`;
 }
+async function health(){
+ const h=await api('/api/health').catch(()=>null);
+ renderHealth(h);
+}
+$('#srvBtn').onclick=async()=>{
+ const sb=$('#srvBtn');sb.disabled=true;sb.textContent=srvUp?'Stopping…':'Starting…';
+ try{const h=await api(srvUp?'/api/server/stop':'/api/server/start',{method:'POST'});renderHealth(h)}
+ catch(e){alert('Server action failed: '+e.message);await health()}
+};
+
 async function load(){
  try{bots=await api('/api/bots')}catch(e){return}
  const L=$('#list');L.replaceChildren();
- if(!bots.length){L.append(el('p','muted','No sites yet.'));cur=null;$('#detail').replaceChildren(el('div','empty','Add a website to create its chatbot.'));return}
- if(!cur||!bots.some(b=>b.id===cur)){cur=bots[0].id;hist=[];render()}
+ if(!bots.length){
+  L.append(el('p','muted','No RAGs built yet.'));
+  $('#add').style.display='block';
+  cur=null;$('#detail').replaceChildren(el('div','empty','Build a website RAG to start chatting.'));
+  return
+ }
+ if(!cur||!bots.some(b=>b.id===cur)){cur=bots[0].id;tab='test';hist=[];render()}
  bots.forEach(b=>{const x=el('button','site');x.setAttribute('aria-current',b.id===cur);
   const t=el('div');t.append(el('b','',b.name||b.url.replace(/^https?:\/\//,'')),el('small','',b.status==='ready'?`${b.pages} pages · ${b.chunks||0} chunks`:b.status==='error'?'Failed':b.status+'…'));
   x.append(t,el('span','dot '+(b.status==='ready'?'ready':b.status==='error'?'error':'busy')));
-  x.onclick=()=>{cur=b.id;hist=[];render();load()};L.append(x)});
+  x.onclick=()=>{cur=b.id;tab='test';hist=[];render();load()};L.append(x)});
  if(cur)renderPipe();
  if(bots.some(busy))setTimeout(load,1500);
 }
@@ -127,12 +153,13 @@ function syncAddLimits(){
 $('#deep').onchange=syncAddLimits;$('#unlim').onchange=syncAddLimits;
 $('#add').onsubmit=async e=>{e.preventDefault();$('#go').disabled=true;
  try{const u=$('#unlim').checked,r=await api('/api/bots',{method:'POST',body:JSON.stringify({url:$('#url').value,name:$('#bname').value,max_pages:u?0:+$('#max').value,deep:$('#deep').checked,unlimited:u})});
-  cur=r.id;tab='test';hist=[];$('#url').value='';$('#bname').value='';$('#deep').checked=false;$('#unlim').checked=false;$('#max').value=40;syncAddLimits();await load();render()}catch(x){alert('Could not start: '+(x.message||'check the address.'))}
+  cur=r.id;tab='test';hist=[];$('#url').value='';$('#bname').value='';$('#deep').checked=false;$('#unlim').checked=false;$('#max').value=40;syncAddLimits();$('#add').style.display='none';await load();render()}catch(x){alert('Could not start: '+(x.message||'check the address.'))}
  $('#go').disabled=false};
 
 function stage(b){return b.status==='ready'?3:b.status==='indexing'?2:b.status==='error'?-1:1}
 function renderPipe(){
  const b=curBot(),p=$('#pipe');if(!b||!p)return;const s=stage(b);
+ p.style.display=b.status==='ready'?'none':'flex';
  const sub=[b.status==='queued'?'Queued':b.pages+' found',s>2?(b.chunks||0)+' chunks':s===2?'Building search':'Waiting',s===3?'Chatbot live':b.status==='error'?'Failed':'Waiting'];
  ['Read pages','Chunk and index','Ready'].forEach((label,i)=>{
   const d=p.children[i];d.className=b.status==='error'&&i===0?'bad':s>i+1?'done':s===i+1&&s<3?'on':s===3?'done':'';
@@ -164,7 +191,7 @@ function render(){
 }
 function tabs(){
  const T=$('#tabs');T.replaceChildren();
- [['test','Try it'],['custom','Customize'],['docs','Knowledge & FAQs'],['stats','Analytics & Leads'],['install','Add to your site']].forEach(([k,l])=>{
+ [['test','Chat'],['custom','Customize'],['docs','Knowledge & FAQs'],['stats','Analytics & Leads'],['install','Add to your site']].forEach(([k,l])=>{
   const x=el('button','',l);x.setAttribute('role','tab');x.setAttribute('aria-selected',k===tab);x.onclick=()=>{tab=k;tabs()};T.append(x)});
  ({test,custom,docs,stats,install})[tab]();
 }
@@ -176,11 +203,11 @@ function test(){
   B.append(cw);
  }
  const m=el('div');m.id='msgs';m.setAttribute('aria-live','polite');
- const f=el('form','row');const i=el('input');i.type='text';i.placeholder='Ask something your visitors would ask…';i.setAttribute('aria-label','Question');
- const s=el('button','btn','Ask');const cl=el('button','btn sec','Clear');cl.type='button';
+ const f=el('form','row');const i=el('input');i.type='text';i.placeholder=`Ask ${b.name||'this RAG'} anything…`;i.setAttribute('aria-label','Question');
+ const s=el('button','btn','Send');const cl=el('button','btn sec','Clear');cl.type='button';
  cl.onclick=()=>{hist=[];test()};
  f.append(i,s,cl);B.append(m,f);
- if(!hist.length)m.append(el('p','muted',b.greeting||'Test the chatbot here before you publish it.'));
+ if(!hist.length)m.append(el('p','muted',b.greeting||'Ask a question to test this RAG.'));
  hist.forEach(x=>bubble(m,x));
  async function sendQ(q){
   if(!q)return;

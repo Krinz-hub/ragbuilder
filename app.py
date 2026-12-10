@@ -1,5 +1,5 @@
 """RAG Builder API. Run: uvicorn app:app --reload"""
-import asyncio, contextlib, json, os, time, uuid, httpx
+import asyncio, contextlib, json, os, shutil, subprocess, time, uuid, httpx
 from collections import defaultdict
 from contextlib import asynccontextmanager
 from urllib.parse import urlparse
@@ -302,6 +302,47 @@ def create_lead(lead: LeadIn):
         raise HTTPException(400, "Valid email required")
     lid = store.add_lead(lead.bot_id, lead.name, lead.email, lead.message)
     return {"id": lid, "ok": True}
+
+_ollama_proc: subprocess.Popen | None = None
+
+@app.post("/api/server/start", dependencies=[Depends(require_admin)])
+async def start_server():
+    global _ollama_proc
+    async with httpx.AsyncClient(timeout=2) as c:
+        _, _, up = await llm.resolve_model(c)
+    if up:
+        return await health()
+    ollama_bin = shutil.which("ollama")
+    if not ollama_bin:
+        raise HTTPException(400, "Ollama is not installed on this machine")
+    log_f = open("ollama.log", "ab")
+    _ollama_proc = subprocess.Popen([ollama_bin, "serve"], stdout=log_f, stderr=subprocess.STDOUT, start_new_session=True)
+    for _ in range(16):
+        await asyncio.sleep(0.5)
+        async with httpx.AsyncClient(timeout=2) as c:
+            _, _, up = await llm.resolve_model(c)
+        if up:
+            break
+    return await health()
+
+@app.post("/api/server/stop", dependencies=[Depends(require_admin)])
+async def stop_server():
+    global _ollama_proc
+    if _ollama_proc and _ollama_proc.poll() is None:
+        _ollama_proc.terminate()
+        try:
+            _ollama_proc.wait(timeout=4)
+        except Exception:
+            _ollama_proc.kill()
+    _ollama_proc = None
+    subprocess.run(["pkill", "-f", "ollama serve"], check=False)
+    for _ in range(8):
+        await asyncio.sleep(0.3)
+        async with httpx.AsyncClient(timeout=1.5) as c:
+            _, _, up = await llm.resolve_model(c)
+        if not up:
+            break
+    return await health()
 
 @app.get("/api/health")
 async def health():

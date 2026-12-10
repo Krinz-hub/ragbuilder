@@ -162,7 +162,7 @@ def _discover_links(html: str, base_url: str, allowed_hosts: set[str], bare: str
     return out
 
 _SOFT404_RE = re.compile(r"\b(404\s*(error|not\s*found)|page\s+not\s+found|web\s+server\s+is\s+down|access\s+denied|just\s+a\s+moment)\b", re.I)
-_PII_RE = re.compile(r"(biodata|student[_-]?records?|aadhaar|marksheet|transcripts?)", re.I)
+_PII_RE = re.compile(r"(biodata|ssn|passport|tax[_-]?id|credit[_-]?card|private[_-]?key|payroll|salary[_-]?slip|employee[_-]?records?|student[_-]?records?)", re.I)
 
 def _is_junk_content(title: str, md: str, url: str) -> bool:
     if not md or len(md.strip()) < 30:

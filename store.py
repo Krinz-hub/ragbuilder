@@ -402,14 +402,15 @@ def _expand_query(query: str, history: list | None) -> str:
     return query
 
 _SYNONYM_GROUPS = (
-    {"fee", "fees", "tuition", "cost", "scholarship", "scholarships"},
-    {"hostel", "accommodation", "dorm", "dormitory", "lodging", "transport", "transportation", "bus"},
-    {"location", "locations", "located", "address", "campus", "directions", "where"},
-    {"course", "courses", "program", "programs", "degree", "degrees", "department", "departments"},
-    {"contact", "phone", "email", "helpline", "office"},
-    {"admission", "admissions", "apply", "eligibility", "enroll", "enrollment"},
+    {"price", "pricing", "cost", "fee", "fees", "plan", "plans", "billing", "subscription"},
+    {"location", "locations", "located", "address", "office", "headquarters", "directions", "where"},
+    {"contact", "phone", "call", "email", "support", "helpdesk", "reach"},
+    {"service", "services", "product", "products", "feature", "features", "solution", "solutions", "program", "programs", "course", "courses"},
+    {"hours", "schedule", "timing", "timings", "open", "opening", "availability"},
+    {"signup", "register", "registration", "apply", "onboarding", "enroll", "join", "eligibility"},
+    {"refund", "refunds", "return", "returns", "policy", "policies", "terms", "privacy", "warranty"},
 )
-_CORE_URL_RE = re.compile(r"\b(about|location|contact|faq|admission|fee|scholarship|program|course|department|overview|eligib)\b", re.I)
+_CORE_URL_RE = re.compile(r"\b(about|location|contact|faq|pricing|plans|features|services|products|docs|guide|support|policy|terms|overview|team|careers)\b", re.I)
 _ARCHIVE_URL_RE = re.compile(r"\b(news|event|blog|gallery|magazine|newsletter|archive)\b", re.I)
 _YEAR_RE = re.compile(r"\b(20[12]\d)\b")
 

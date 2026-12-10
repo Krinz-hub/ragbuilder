@@ -2,30 +2,30 @@
 (function () {
   const s = document.currentScript, bot = s.dataset.bot;
   const overrideColor = s.dataset.color || "", overrideTitle = s.dataset.title || "";
-  let color = overrideColor || "#2dd4bf", title = overrideTitle || "Ask us anything", greeting = "Hi! How can I help?", starters = [];
+  let color = overrideColor || "#ECCAB1", title = overrideTitle || "Ask us anything", greeting = "Hi! How can I help?", starters = [];
   const api = new URL(s.src).origin, history = [];
   document.querySelectorAll("[data-rag-widget]").forEach((n) => n.remove());
   const host = document.createElement("div"); host.dataset.ragWidget = bot; document.body.appendChild(host);
   const root = host.attachShadow({ mode: "open" });
   root.innerHTML = `<style>
-    *{box-sizing:border-box;font-family:system-ui,sans-serif}
-    #b{position:fixed;right:20px;bottom:20px;width:56px;height:56px;border-radius:14px;border:2px solid #06070a;background:${color};color:#071412;font-size:24px;cursor:pointer;box-shadow:4px 4px 0 #06070a;z-index:2147483000}
-    #p{position:fixed;right:20px;bottom:88px;width:min(370px,calc(100vw - 40px));height:510px;background:#181c25;color:#f4f5f7;border:2px solid #343b4d;border-radius:14px;box-shadow:6px 6px 0 #06070a;display:none;flex-direction:column;overflow:hidden;z-index:2147483000}
-    #h{background:${color};color:#071412;padding:12px 14px;font-weight:800;border-bottom:2px solid #06070a;display:flex;justify-content:space-between;align-items:center;gap:8px}
-    #hb{border:2px solid #06070a;background:#181c25;color:#f4f5f7;border-radius:7px;padding:3px 9px;font-size:12px;font-weight:700;cursor:pointer;box-shadow:2px 2px 0 #06070a}
-    #m{flex:1;overflow:auto;padding:12px;display:flex;flex-direction:column;gap:10px;background:#101218}
-    .u,.a{max-width:86%;padding:9px 12px;border-radius:10px;font-size:14px;line-height:1.4;white-space:pre-wrap;border:2px solid #06070a;box-shadow:3px 3px 0 #06070a}
-    .u{align-self:flex-end;background:${color};color:#071412;font-weight:500}.a{align-self:flex-start;background:#212633;color:#f4f5f7;border-color:#343b4d}
-    .a a,.src{color:${color};font-size:12px;display:block;margin-top:4px;text-decoration:none;font-weight:600}.a a:hover{text-decoration:underline}
-    .fb{display:flex;gap:6px;margin-top:6px}.fb button{border:1.5px solid #343b4d;background:#181c25;border-radius:6px;padding:2px 8px;font-size:11px;cursor:pointer;color:#f4f5f7}
-    .fb button.on{background:${color};color:#071412;border-color:#06070a}
-    .chips{display:flex;flex-wrap:wrap;gap:6px}.chip{border:2px solid #343b4d;background:#212633;border-radius:99px;padding:5px 10px;font-size:12px;font-weight:600;cursor:pointer;color:#f4f5f7;box-shadow:2px 2px 0 #06070a}
-    .chip:hover{border-color:${color};color:${color}}
-    #lead{display:none;padding:12px;border-top:2px solid #343b4d;background:#181c25;flex-direction:column;gap:8px}
-    #lead input,#lead textarea{width:100%;padding:8px;border:2px solid #343b4d;background:#212633;color:#f4f5f7;border-radius:7px;font:inherit;font-size:13px}
-    #lead button{border:2px solid #06070a;background:${color};color:#071412;padding:8px;border-radius:7px;font-weight:700;cursor:pointer;box-shadow:2px 2px 0 #06070a}
-    #f{display:flex;border-top:2px solid #343b4d;background:#181c25}#i{flex:1;border:0;background:transparent;color:#f4f5f7;padding:12px;font-size:14px;outline:0}
-    #f button{border:0;background:none;color:${color};font-weight:800;padding:0 14px;cursor:pointer}
+    *{box-sizing:border-box;border-radius:0;font-family:ui-sans-serif,system-ui,sans-serif}
+    #b{position:fixed;right:20px;bottom:20px;width:56px;height:56px;border:3px solid #090C1A;background:${color};color:#1C2242;font-size:24px;font-weight:800;cursor:pointer;box-shadow:5px 5px 0 #090C1A;z-index:2147483000}
+    #p{position:fixed;right:20px;bottom:88px;width:min(370px,calc(100vw - 40px));height:510px;background:#1C2242;color:#F6ECE3;border:3px solid #090C1A;box-shadow:7px 7px 0 #090C1A;display:none;flex-direction:column;overflow:hidden;z-index:2147483000}
+    #h{background:${color};color:#1C2242;padding:12px 14px;font-family:ui-monospace,monospace;font-weight:800;text-transform:uppercase;border-bottom:3px solid #090C1A;display:flex;justify-content:space-between;align-items:center;gap:8px}
+    #hb{border:2px solid #090C1A;background:#507494;color:#fff;padding:4px 9px;font-size:11px;font-weight:800;text-transform:uppercase;cursor:pointer;box-shadow:2px 2px 0 #090C1A}
+    #m{flex:1;overflow:auto;padding:12px;display:flex;flex-direction:column;gap:10px;background:#13172E}
+    .u,.a{max-width:86%;padding:9px 12px;font-size:14px;line-height:1.4;white-space:pre-wrap;border:3px solid #090C1A;box-shadow:4px 4px 0 #090C1A}
+    .u{align-self:flex-end;background:${color};color:#1C2242;font-weight:600}.a{align-self:flex-start;background:#252D54;color:#F6ECE3}
+    .a a,.src{color:#ECCAB1;font-family:ui-monospace,monospace;font-size:12px;display:block;margin-top:5px;text-decoration:none;font-weight:700}.a a:hover{text-decoration:underline}
+    .fb{display:flex;gap:6px;margin-top:6px}.fb button{border:2px solid #090C1A;background:#754E3F;padding:2px 8px;font-size:11px;font-weight:700;cursor:pointer;color:#fff;box-shadow:2px 2px 0 #090C1A}
+    .fb button.on{background:#667456;color:#fff}
+    .chips{display:flex;flex-wrap:wrap;gap:6px}.chip{border:3px solid #090C1A;background:#754E3F;padding:5px 10px;font-size:12px;font-weight:700;cursor:pointer;color:#F6ECE3;box-shadow:3px 3px 0 #090C1A}
+    .chip:hover{background:${color};color:#1C2242}
+    #lead{display:none;padding:12px;border-top:3px solid #090C1A;background:#1C2242;flex-direction:column;gap:8px}
+    #lead input,#lead textarea{width:100%;padding:8px;border:3px solid #090C1A;background:#13172E;color:#F6ECE3;font:inherit;font-size:13px}
+    #lead button{border:3px solid #090C1A;background:${color};color:#1C2242;padding:8px;font-weight:800;text-transform:uppercase;cursor:pointer;box-shadow:3px 3px 0 #090C1A}
+    #f{display:flex;border-top:3px solid #090C1A;background:#1C2242}#i{flex:1;border:0;background:transparent;color:#F6ECE3;padding:12px;font-size:14px;outline:0}
+    #f button{border:0;border-left:3px solid #090C1A;background:${color};color:#1C2242;font-family:ui-monospace,monospace;font-weight:800;text-transform:uppercase;padding:0 16px;cursor:pointer}
   </style><button id="b" aria-label="Open chat">💬</button>
   <div id="p"><div id="h"><span id="ht"></span><button id="hb" type="button">Contact</button></div><div id="m"></div>
   <form id="lead"><input id="ln" placeholder="Your name"><input id="le" type="email" required placeholder="Your email *"><textarea id="lm" rows="2" placeholder="How can we help?"></textarea><button>Send message</button></form>
@@ -34,7 +34,8 @@
   const applyTheme = () => {
     $("ht").textContent = title;
     $("b").style.background = color; $("h").style.background = color;
-    root.querySelector("#f button").style.color = color;
+    root.querySelector("#f button").style.background = color;
+    root.querySelector("#f button").style.color = "#1C2242";
     root.querySelector("#lead button").style.background = color;
   };
   applyTheme();

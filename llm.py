@@ -86,7 +86,13 @@ async def resolve_model(client=None, preferred: str | None = None) -> tuple[str,
 
 MAX_CTX_CHARS = 6000
 MAX_HIST_CHARS = 400
-_UNANSWERED_RE = ("don't know", "do not know", "don't have that", "do not have that", "couldn't find", "could not find", "not in the context", "not mentioned", "no information")
+_UNANSWERED_RE = (
+    "don't know", "do not know", "don't have that", "do not have that",
+    "don't have access", "do not have access", "don't have the specific", "don't have specific",
+    "couldn't find", "could not find", "cannot find", "can't find", "unable to find",
+    "not in the context", "not mentioned", "not provided", "not specified",
+    "not available in", "no information", "no contact information",
+)
 
 def looks_unanswered(ans: str) -> bool:
     low = ans.lower()

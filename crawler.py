@@ -58,8 +58,26 @@ def _extract_jsonld(html: str) -> list[str]:
             continue
     return lines
 
+def _same_site(netloc: str, allowed_hosts: set[str], bare: str, deep: bool) -> bool:
+    host = netloc.split(":")[0].lower()
+    if host in {h.split(":")[0].lower() for h in allowed_hosts}:
+        return True
+    return deep and (host == bare or host.endswith("." + bare))
+
+def _extract_contact_signals(html: str) -> list[str]:
+    """Capture tel:/mailto: links and contact lines often stripped by boilerplate removal in header/footer."""
+    out: list[str] = []
+    for t in re.findall(r'href=["\']tel:([^"\']+)["\']', html, re.I):
+        out.append(f"Phone: {html_lib.unescape(t).strip()}")
+    for m in re.findall(r'href=["\']mailto:([^"\'?]+)', html, re.I):
+        out.append(f"Email: {html_lib.unescape(m).strip()}")
+    return list(dict.fromkeys(out))
+
 def _extract_hidden_supplement(html: str, existing_md: str, unlimited: bool = False) -> str:
     extra: list[str] = []
+    contacts = _extract_contact_signals(html)
+    if contacts:
+        extra.append("### Contact Links\n" + "\n".join(contacts))
     jsonld = _extract_jsonld(html)
     if jsonld:
         extra.append("### Structured Data\n" + "\n".join(dict.fromkeys(jsonld)))
@@ -121,7 +139,7 @@ async def render_js(url: str) -> str:
         await b.close()
         return html
 
-def _discover_links(html: str, base_url: str, allowed_hosts: set[str], deep: bool) -> list[str]:
+def _discover_links(html: str, base_url: str, allowed_hosts: set[str], bare: str, deep: bool) -> list[str]:
     patterns = [r'href=["\']([^"\']+)["\']']
     if deep:
         patterns += [
@@ -134,8 +152,13 @@ def _discover_links(html: str, base_url: str, allowed_hosts: set[str], deep: boo
     for pat in patterns:
         for raw in re.findall(pat, html, re.I):
             link = urljoin(base_url, html_lib.unescape(raw.strip())).split("#")[0]
-            if urlparse(link).netloc in allowed_hosts and link.startswith("http"):
+            if link.startswith("http") and _same_site(urlparse(link).netloc, allowed_hosts, bare, deep):
                 out.append(link)
+    if deep:
+        # Prioritize high-signal pages & PDFs ahead of repetitive query pagination (?id=...)
+        hi = [u for u in out if "?" not in u and not re.search(r"/(news|blog|gallery|tag|page)/", u, re.I)]
+        lo = [u for u in out if u not in hi]
+        return hi + lo
     return out
 
 _SOFT404_RE = re.compile(r"\b(404\s*(error|not\s*found)|page\s+not\s+found|web\s+server\s+is\s+down|access\s+denied|just\s+a\s+moment)\b", re.I)
@@ -175,7 +198,7 @@ def _clean_url(url: str, fallback: str) -> str:
         u = urlunparse((p.scheme, p.netloc, p.path, p.params, urlencode(q), ""))
     return u.rstrip("/") or fallback
 
-async def _seed_discovery(c: httpx.AsyncClient, origin: str, allowed_hosts: set[str], robots_text: str, deep: bool, unlimited: bool = False) -> list[str]:
+async def _seed_discovery(c: httpx.AsyncClient, origin: str, allowed_hosts: set[str], bare: str, robots_text: str, deep: bool, unlimited: bool = False) -> list[str]:
     seeds: list[str] = []
     sitemaps = [origin + "/sitemap.xml"]
     if deep:
@@ -183,7 +206,7 @@ async def _seed_discovery(c: httpx.AsyncClient, origin: str, allowed_hosts: set[
         for line in robots_text.splitlines():
             if line.lower().startswith("sitemap:"):
                 sm = line.split(":", 1)[1].strip()
-                if urlparse(sm).netloc in allowed_hosts:
+                if _same_site(urlparse(sm).netloc, allowed_hosts, bare, deep):
                     sitemaps.append(sm)
     seen_sm, sm_queue = set(), deque(dict.fromkeys(sitemaps))
     sm_cap = None if (deep and unlimited) else (15 if deep else 1)
@@ -198,7 +221,7 @@ async def _seed_discovery(c: httpx.AsyncClient, origin: str, allowed_hosts: set[
                 continue
             for loc in re.findall(r"<loc>\s*(.*?)\s*</loc>", r.text, re.I):
                 loc = html_lib.unescape(loc.strip())
-                if urlparse(loc).netloc not in allowed_hosts:
+                if not _same_site(urlparse(loc).netloc, allowed_hosts, bare, deep):
                     continue
                 if loc.endswith(".xml") and deep:
                     sm_queue.append(loc)
@@ -213,11 +236,13 @@ async def _seed_discovery(c: httpx.AsyncClient, origin: str, allowed_hosts: set[
                 if r.status_code == 200 and ("<rss" in r.text.lower() or "<feed" in r.text.lower()):
                     for loc in re.findall(r"<link[^>]*>([^<]+)</link>|<link[^>]+href=[\"']([^\"']+)[\"']", r.text, re.I):
                         u = html_lib.unescape((loc[0] or loc[1]).strip())
-                        if urlparse(u).netloc in allowed_hosts and u.startswith("http"):
+                        if u.startswith("http") and _same_site(urlparse(u).netloc, allowed_hosts, bare, deep):
                             seeds.append(u)
             except Exception:
                 continue
     return seeds
+
+_LOW_PRIO_RE = re.compile(r"(\?|/(news|blog|gallery|tag|page)/)", re.I)
 
 async def crawl(start: str, max_pages: int = 40, on_progress=None, deep: bool = False, stop_check=None):
     """Crawl site starting at `start`. `max_pages <= 0` disables page and depth caps."""
@@ -241,13 +266,15 @@ async def crawl(start: str, max_pages: int = 40, on_progress=None, deep: bool = 
                 rp.parse([])
         except Exception:
             rp.parse([])
-        queue = deque([start])
-        queue.extend(await _seed_discovery(c, origin, allowed_hosts, robots_text, deep, unlimited=unlimited))
+        hi_queue, lo_queue = deque([start]), deque()
+        for s_url in await _seed_discovery(c, origin, allowed_hosts, bare, robots_text, deep, unlimited=unlimited):
+            (lo_queue if deep and _LOW_PRIO_RE.search(s_url) else hi_queue).append(s_url)
 
-        while queue and (unlimited or len(pages) < max_pages):
+        while (hi_queue or lo_queue) and (unlimited or len(pages) < max_pages):
             if stop_check and stop_check():
                 break
-            url = _clean_url(queue.popleft(), start)
+            raw_u = hi_queue.popleft() if hi_queue else lo_queue.popleft()
+            url = _clean_url(raw_u, start)
             dkey = _doc_key(url)
             if url in seen or (dkey and dkey in seen_docs) or skip_re.search(url) or not rp.can_fetch(UA, url):
                 continue
@@ -291,6 +318,8 @@ async def crawl(start: str, max_pages: int = 40, on_progress=None, deep: bool = 
                 hashes.add(h); pages.append((final_url, title or url, md))
                 if on_progress: on_progress(len(pages))
             if html:
-                queue.extend(_discover_links(html, str(r.url), allowed_hosts, deep))
+                links = _discover_links(html, str(r.url), allowed_hosts, bare, deep)
+                for u in links:
+                    (lo_queue if deep and _LOW_PRIO_RE.search(u) else hi_queue).append(u)
             await asyncio.sleep(delay)
     return pages

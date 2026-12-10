@@ -34,12 +34,27 @@ async def resolve_model(client=None) -> tuple[str, list[str], bool]:
             return chat_models[0], models, True
     return LLM_MODEL, models, True
 
+MAX_CTX_CHARS = 6000
+MAX_HIST_CHARS = 400
+_UNANSWERED_RE = ("don't know", "do not know", "couldn't find", "could not find", "not in the context", "not mentioned", "no information")
+
+def looks_unanswered(ans: str) -> bool:
+    low = ans.lower()
+    return any(p in low for p in _UNANSWERED_RE)
+
 async def answer(question, history, passages, site):
     if not passages:
         return "I couldn't find that on this website. Please contact the site owner for help."
-    ctx = "\n\n".join(f"[{i+1}] {p['title']} - {p['heading']}\n{p['text']}" for i, p in enumerate(passages))
+    blocks, total = [], 0
+    for i, p in enumerate(passages):
+        blk = f"[{i+1}] {p['title']} - {p['heading']}\n{p['text']}"
+        if blocks and total + len(blk) > MAX_CTX_CHARS:
+            break
+        blocks.append(blk[:MAX_CTX_CHARS])
+        total += len(blk)
+    ctx = "\n\n".join(blocks)
     msgs = [{"role": "system", "content": SYSTEM.format(url=site)}]
-    msgs += [{"role": m["role"], "content": m["content"]} for m in history[-4:]]
+    msgs += [{"role": m["role"], "content": str(m["content"])[:MAX_HIST_CHARS]} for m in history[-4:] if m.get("role") in ("user", "assistant")]
     msgs.append({"role": "user", "content": f"Context:\n{ctx}\n\nQuestion: {question}"})
     try:
         async with httpx.AsyncClient(timeout=180) as c:

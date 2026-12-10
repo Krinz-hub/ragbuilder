@@ -1,13 +1,19 @@
-"""Stage C+D: chunking, SQLite storage, hybrid (BM25 + optional embeddings) retrieval."""
-import os, re, json, math, sqlite3, httpx
+"""Stage C+D: chunking, SQLite storage, hybrid (BM25 + char-ngram + optional local embeddings) retrieval."""
+import os, re, json, math, hashlib, sqlite3, httpx
 from collections import Counter
+from urllib.parse import urlparse
 
 DB = os.getenv("DB_PATH", "rag.db")
+_EMBED_HINTS = ("embed", "bge-", "minilm")
+
 def conn():
-    c = sqlite3.connect(DB); c.row_factory = sqlite3.Row; return c
+    c = sqlite3.connect(DB, timeout=30)
+    c.row_factory = sqlite3.Row
+    return c
 
 def init():
     with conn() as c:
+        c.execute("pragma journal_mode=WAL")
         c.executescript("""
         create table if not exists bots(id text primary key, url text, status text, pages int default 0, max_pages int default 40, error text);
         create table if not exists chunks(id integer primary key autoincrement, bot_id text, url text,
@@ -19,24 +25,60 @@ def init():
         if "max_pages" not in cols:
             c.execute("alter table bots add column max_pages int default 40")
 
-def chunk_markdown(md: str, max_chars=1400):
-    """Split on headings, then size-cap. Returns [(heading, text)]."""
+def chunk_markdown(md: str, max_chars=1200, overlap_chars=160):
+    """Split on headings, then size-cap with line overlap inside long sections. Returns [(heading, text)]."""
     out, heading, buf = [], "", []
-    def flush():
+
+    def flush(carry_overlap=False):
         t = "\n".join(buf).strip()
-        if len(t) > 40: out.append((heading, t))
-        buf.clear()
+        if len(t) >= 12:
+            out.append((heading, t))
+        if carry_overlap and buf:
+            kept, total = [], 0
+            for ln in reversed(buf):
+                kept.append(ln)
+                total += len(ln) + 1
+                if total >= overlap_chars:
+                    break
+            buf[:] = list(reversed(kept))
+        else:
+            buf.clear()
+
     for line in md.splitlines():
-        if re.match(r"#{1,4}\s", line):
-            flush(); heading = line.lstrip("# ").strip(); continue
+        m = re.match(r"^(#{1,6})\s+(.+)$", line)
+        if m:
+            flush(carry_overlap=False)
+            heading = m.group(2).strip()
+            continue
         buf.append(line)
-        if sum(map(len, buf)) > max_chars: flush()
-    flush(); return out
+        if sum(len(x) + 1 for x in buf) > max_chars:
+            flush(carry_overlap=True)
+    flush(carry_overlap=False)
+    return out
+
+async def resolve_embed_model() -> str | None:
+    """Return configured EMBED_MODEL or auto-detect an installed local embedding model on EMBED_BASE."""
+    explicit = os.getenv("EMBED_MODEL")
+    if explicit:
+        return explicit
+    base = os.getenv("EMBED_BASE", "http://localhost:11434/v1")
+    try:
+        async with httpx.AsyncClient(timeout=2) as c:
+            r = await c.get(base + "/models")
+            r.raise_for_status()
+            models = [m["id"] for m in r.json().get("data", [])]
+        for m in models:
+            if any(h in m.lower() for h in _EMBED_HINTS):
+                return m
+    except Exception:
+        pass
+    return None
 
 async def embed(texts):
-    """Local embeddings via OpenAI-compatible /embeddings. Disabled (BM25 only) unless EMBED_MODEL is set."""
-    model = os.getenv("EMBED_MODEL")
-    if not model: return None
+    """Local embeddings via OpenAI-compatible /embeddings. Disabled unless an embedding model is configured or locally installed."""
+    model = await resolve_embed_model()
+    if not model:
+        return None
     base = os.getenv("EMBED_BASE", "http://localhost:11434/v1"); out = []
     async with httpx.AsyncClient(timeout=120, headers={"Authorization": "Bearer " + os.getenv("LLM_API_KEY", "local")}) as c:
         for i in range(0, len(texts), 32):
@@ -45,51 +87,130 @@ async def embed(texts):
     return out
 
 async def index_pages(bot_id, pages):
-    rows = []
+    rows, seen_chunks = [], set()
     for url, title, md in pages:
         for heading, text in chunk_markdown(md):
+            norm = re.sub(r"\s+", " ", text).strip().lower()
+            h = hashlib.md5(norm.encode()).hexdigest()
+            if h in seen_chunks:  # skip repeated boilerplate across pages
+                continue
+            seen_chunks.add(h)
             rows.append((bot_id, url, title, heading, text))
     try:
         embs = await embed([f"{r[2]} > {r[3]}\n{r[4]}" for r in rows])  # contextual chunk text
     except Exception:
-        embs = None  # embedding server down: fall back to keyword search
+        embs = None  # embedding server down: fall back to local lexical + char-ngram search
     with conn() as c:
         c.execute("delete from chunks where bot_id=?", (bot_id,))
         c.executemany("insert into chunks(bot_id,url,title,heading,text,emb) values(?,?,?,?,?,?)",
             [(*r, json.dumps(embs[i]) if embs else None) for i, r in enumerate(rows)])
     return len(rows)
 
-STOP = set("a an the is are was were be to of in on at for and or how what when where who why do does can i you we it my your me this that with about much many".split())
-tok = lambda s: [t for t in re.findall(r"\w+", s.lower()) if t not in STOP]
+STOP = set("a an the is are was were be been being to of in on at for and or how what when where who why do does did can could would should may might i you we they he she it my your our their its me us them this that these those with about much many".split())
+FOLLOWUP_RE = re.compile(r"\b(it|its|they|their|them|this|that|these|those)\b", re.I)
 
-def _bm25(query, docs, k1=1.5, b=0.75):
-    toks = [tok(d) for d in docs]; N = len(docs) or 1
-    avg = sum(map(len, toks)) / N or 1
-    df = Counter(t for d in toks for t in set(d)); scores = []
-    for d in toks:
-        tf = Counter(d); s = 0
-        for q in set(tok(query)):
+def _stem(w: str) -> str:
+    if len(w) <= 3:
+        return w
+    if w.endswith("ies") and len(w) > 4:
+        w = w[:-3] + "y"
+    elif w.endswith(("sses", "xes", "zes", "ches", "shes")) and len(w) > 5:
+        w = w[:-2]
+    elif w.endswith("s") and not w.endswith("ss") and len(w) > 3:
+        w = w[:-1]
+    for suf, rep, min_len in (("ation", "at", 6), ("ion", "", 5), ("ing", "", 5), ("ied", "y", 4), ("ed", "", 4), ("ment", "", 6), ("ness", "", 6)):
+        if w.endswith(suf) and len(w) > min_len:
+            w = w[:-len(suf)] + rep
+            break
+    return w
+
+def tok(s: str) -> list[str]:
+    return [_stem(t) for t in re.findall(r"\w+", s.lower()) if t not in STOP]
+
+def _bm25(q_toks: list[str], docs_toks: list[list[str]], k1=1.5, b=0.75) -> list[float]:
+    if not q_toks:
+        return [0.0] * len(docs_toks)
+    N = len(docs_toks) or 1
+    avg = sum(map(len, docs_toks)) / N or 1
+    df = Counter(t for d in docs_toks for t in set(d)); scores = []
+    q_set = set(q_toks)
+    for d in docs_toks:
+        tf = Counter(d); s = 0.0
+        for q in q_set:
             if q in tf:
                 idf = math.log(1 + (N - df[q] + .5) / (df[q] + .5))
                 s += idf * tf[q] * (k1 + 1) / (tf[q] + k1 * (1 - b + b * len(d) / avg))
         scores.append(s)
     return scores
 
-async def search(bot_id, query, k=5):
+def _char3_sim(query: str, docs: list[str]) -> list[float]:
+    def grams(s: str) -> Counter:
+        s = " " + re.sub(r"\s+", " ", s.lower()).strip() + " "
+        return Counter(s[i:i+3] for i in range(max(0, len(s) - 2)))
+    qg = grams(query)
+    qnorm = math.sqrt(sum(v * v for v in qg.values())) or 1.0
+    out = []
+    for d in docs:
+        dg = grams(d)
+        dnorm = math.sqrt(sum(v * v for v in dg.values())) or 1.0
+        dot = sum(v * dg[g] for g, v in qg.items() if g in dg)
+        out.append(dot / (qnorm * dnorm))
+    return out
+
+def _expand_query(query: str, history: list | None) -> str:
+    if not history:
+        return query
+    q_toks = tok(query)
+    if len(q_toks) <= 4 or FOLLOWUP_RE.search(query):
+        prev_users = [m.get("content", "") for m in history if m.get("role") == "user"]
+        if prev_users:
+            return f"{query} {prev_users[-1]}"
+    return query
+
+async def search(bot_id, query, k=5, history=None):
     with conn() as c:
         rows = [dict(r) for r in c.execute("select * from chunks where bot_id=?", (bot_id,))]
-    if not rows: return []
-    bm = _bm25(query, [f"{r['title']} {r['heading']} {r['text']}" for r in rows])
+    if not rows:
+        return []
+    eff_query = _expand_query(query, history)
+    q_toks = tok(eff_query)
+
+    meta_strs = []
+    for r in rows:
+        slug = re.sub(r"\.[a-z0-9]+$", "", urlparse(r["url"]).path).replace("/", " ").replace("-", " ").replace("_", " ")
+        meta_strs.append(f"{slug} {r['title']} {r['heading']}")
+
+    bm_body = _bm25(q_toks, [tok(r["text"]) for r in rows])
+    bm_meta = _bm25(q_toks, [tok(m) for m in meta_strs])
+    bm = [bm_body[i] + 1.8 * bm_meta[i] for i in range(len(rows))]
+
     ranks = {}
-    for i in sorted(range(len(rows)), key=lambda i: -bm[i])[:30]:
-        if bm[i] > 0: ranks[i] = ranks.get(i, 0) + 1 / (60 + len(ranks))
+    for rank, i in enumerate(sorted(range(len(rows)), key=lambda i: -bm[i])[:30]):
+        if bm[i] > 0:
+            ranks[i] = ranks.get(i, 0.0) + 1.0 / (60 + rank)
+
+    q_emb = None
     if rows[0]["emb"]:
-        try: q = (await embed([query]))[0]
-        except Exception: q = None
-    if rows[0]["emb"] and q:
+        try:
+            q_emb = (await embed([eff_query]))[0]
+        except Exception:
+            q_emb = None
+
+    if q_emb:
         cos = lambda a, b: sum(x*y for x, y in zip(a, b)) / (math.sqrt(sum(x*x for x in a)) * math.sqrt(sum(y*y for y in b)) or 1)
-        sims = [cos(q, json.loads(r["emb"])) for r in rows]
+        sims = []
+        for r in rows:
+            vec = json.loads(r["emb"]) if r["emb"] else None
+            sims.append(cos(q_emb, vec) if vec and len(vec) == len(q_emb) else 0.0)
         for rank, i in enumerate(sorted(range(len(rows)), key=lambda i: -sims[i])[:30]):
-            ranks[i] = ranks.get(i, 0) + 1 / (60 + rank)
+            if sims[i] > 0.30:
+                ranks[i] = ranks.get(i, 0.0) + 1.0 / (60 + rank)
+    elif ranks:
+        # Local zero-dep fuzzy signal blended only when lexical match exists
+        c3 = _char3_sim(eff_query, [f"{meta_strs[i]} {rows[i]['text'][:600]}" for i in range(len(rows))])
+        for rank, i in enumerate(sorted(range(len(rows)), key=lambda i: -c3[i])[:20]):
+            if c3[i] > 0.12:
+                ranks[i] = ranks.get(i, 0.0) + 0.35 / (60 + rank)
+
     top = sorted(ranks, key=lambda i: -ranks[i])[:k]
     return [rows[i] for i in top]

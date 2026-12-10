@@ -68,13 +68,15 @@ async def chat(c: Chat, req: Request):
     if os.getenv("ENFORCE_ORIGIN") and origin and urlparse(origin).netloc.split(":")[0] not in (
             urlparse(bot["url"]).netloc.split(":")[0], "localhost", "127.0.0.1"):
         raise HTTPException(403, "Origin not allowed")
-    passages = await store.search(c.bot_id, c.message)
+    passages = await store.search(c.bot_id, c.message, history=c.history)
     ans = await llm.answer(c.message, c.history, passages, bot["url"])
+    unanswered = not passages or llm.looks_unanswered(ans)
     with store.conn() as db:
-        db.execute("insert into questions(bot_id,q,answered) values(?,?,?)", (c.bot_id, c.message, int(bool(passages))))
+        db.execute("insert into questions(bot_id,q,answered) values(?,?,?)", (c.bot_id, c.message, int(not unanswered)))
     seen, sources = set(), []
-    for p in passages:
-        if p["url"] not in seen: seen.add(p["url"]); sources.append({"title": p["title"], "url": p["url"]})
+    if not unanswered:
+        for p in passages:
+            if p["url"] not in seen: seen.add(p["url"]); sources.append({"title": p["title"], "url": p["url"]})
     return {"answer": ans, "sources": sources}
 
 @app.get("/api/bots/{bot_id}/unanswered")
@@ -106,7 +108,8 @@ def delete_bot(bot_id: str):
 async def health():
     async with httpx.AsyncClient(timeout=3) as c:
         model, models, server_up = await llm.resolve_model(c)
-    return {"server": server_up, "models": models, "chat_model": model, "embed_model": os.getenv("EMBED_MODEL")}
+    embed_model = await store.resolve_embed_model() if server_up else os.getenv("EMBED_MODEL")
+    return {"server": server_up, "models": models, "chat_model": model, "embed_model": embed_model}
 
 @app.get("/")
 def home(): return FileResponse("static/index.html")

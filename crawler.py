@@ -1,5 +1,5 @@
 """Stage A+B: discover pages, fetch, extract clean Markdown."""
-import asyncio, os, re, hashlib
+import asyncio, html as html_lib, os, re, hashlib
 from collections import deque
 from urllib.parse import urlparse, urljoin
 from urllib.robotparser import RobotFileParser
@@ -27,7 +27,9 @@ async def render_js(url: str) -> str:
         return html
 
 async def crawl(start: str, max_pages: int = 40, on_progress=None):
-    u0 = urlparse(start); host = u0.netloc; origin = f"{u0.scheme}://{host}"
+    u0 = urlparse(start); host = u0.netloc; bare = host.removeprefix("www.")
+    allowed_hosts = {host, bare, "www." + bare}
+    origin = f"{u0.scheme}://{host}"
     pages, seen, hashes = [], set(), set()
     async with httpx.AsyncClient(follow_redirects=True, timeout=20, headers={"User-Agent": UA}) as c:
         rp = RobotFileParser()
@@ -41,7 +43,7 @@ async def crawl(start: str, max_pages: int = 40, on_progress=None):
             r = await c.get(origin + "/sitemap.xml")
             if r.status_code == 200:
                 queue.extend(x for x in re.findall(r"<loc>\s*(.*?)\s*</loc>", r.text)
-                             if urlparse(x).netloc == host and not x.endswith(".xml"))
+                             if urlparse(x).netloc in allowed_hosts and not x.endswith(".xml"))
         except Exception:
             pass
         while queue and len(pages) < max_pages:
@@ -51,7 +53,7 @@ async def crawl(start: str, max_pages: int = 40, on_progress=None):
             seen.add(url)
             try:
                 r = await c.get(url)
-                if "html" not in r.headers.get("content-type", "").lower():
+                if r.status_code >= 400 or "html" not in r.headers.get("content-type", "").lower():
                     continue
                 html = r.text
                 title, md = extract(html)
@@ -61,11 +63,12 @@ async def crawl(start: str, max_pages: int = 40, on_progress=None):
                 continue
             h = hashlib.md5(md.encode()).hexdigest()
             if md and h not in hashes:           # dedupe identical content
-                hashes.add(h); pages.append((url, title or url, md))
+                hashes.add(h); pages.append((str(r.url).rstrip("/") or url, title or url, md))
                 if on_progress: on_progress(len(pages))
+            base_url = str(r.url)
             for href in re.findall(r'href=["\']([^"\']+)["\']', html):
-                link = urljoin(url, href).split("#")[0]
-                if urlparse(link).netloc == host and link.startswith("http"):
+                link = urljoin(base_url, html_lib.unescape(href.strip())).split("#")[0]
+                if urlparse(link).netloc in allowed_hosts and link.startswith("http"):
                     queue.append(link)
             await asyncio.sleep(0.15)             # politeness
     return pages

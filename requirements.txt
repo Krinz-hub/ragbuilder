@@ -1,0 +1,5 @@
+fastapi
+uvicorn
+httpx
+trafilatura
+# optional, for JS-heavy sites: playwright (then: playwright install chromium)

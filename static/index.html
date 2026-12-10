@@ -1,0 +1,23 @@
+<!doctype html><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1">
+<title>RAG Builder</title>
+<style>body{font-family:system-ui;max-width:640px;margin:40px auto;padding:0 16px;color:#222}
+input{width:100%;padding:10px;font-size:16px;margin:8px 0}button{padding:10px 16px;font-size:15px;cursor:pointer}
+pre{background:#f4f4f6;padding:12px;overflow:auto;border-radius:8px}</style>
+<h1>RAG Builder</h1><p>Paste a website URL to create a chatbot trained on it.</p>
+<input id=url placeholder="https://example.com"><button onclick=go()>Build chatbot</button>
+<p id=st></p><div id=out></div>
+<script>
+async function go(){
+  const r=await fetch('/api/bots',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({url:url.value})});
+  const {id}=await r.json(); poll(id);
+}
+async function poll(id){
+  const b=await (await fetch('/api/bots/'+id)).json();
+  st.textContent=`Status: ${b.status} · pages: ${b.pages} ${b.error||''}`;
+  if(b.status==='ready'){
+    out.innerHTML=`<p>Ready! Paste this before &lt;/body&gt; on your site:</p><pre></pre>`;
+    out.querySelector('pre').textContent=`<script src="${location.origin}/static/widget.js" data-bot="${id}"><\/script>`;
+    const s=document.createElement('script');s.src='/static/widget.js';s.dataset.bot=id;document.body.appendChild(s);
+  } else if(b.status!=='error') setTimeout(()=>poll(id),1500);
+}
+</script>

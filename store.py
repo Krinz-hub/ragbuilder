@@ -16,7 +16,7 @@ def _ensure_schema(c: sqlite3.Connection):
     c.executescript("""
     create table if not exists bots(
         id text primary key, url text, status text, pages int default 0,
-        max_pages int default 40, error text,
+        max_pages int default 40, deep int default 0, error text,
         name text default '', greeting text default 'Hi! How can I help?',
         system_prompt text default '', color text default '#1b7a6e',
         starters text default '[]', allowed_origins text default '',
@@ -65,7 +65,7 @@ def conn(bot_id: str) -> sqlite3.Connection:
     c.row_factory = sqlite3.Row
     return c
 
-def create_bot(bot_id: str, url: str, max_pages: int, name: str) -> str:
+def create_bot(bot_id: str, url: str, max_pages: int, name: str, deep: bool = False) -> str:
     init()
     slug = _site_slug(url)
     path = os.path.join(RAGS_DIR, f"{slug}.db")
@@ -75,8 +75,8 @@ def create_bot(bot_id: str, url: str, max_pages: int, name: str) -> str:
         c.row_factory = sqlite3.Row
         _ensure_schema(c)
         c.execute(
-            "insert into bots(id,url,status,max_pages,name,created_at) values(?,?,?,?,?,?)",
-            (bot_id, url, "queued", max_pages, name, time.time()),
+            "insert into bots(id,url,status,max_pages,deep,name,created_at) values(?,?,?,?,?,?,?)",
+            (bot_id, url, "queued", max_pages, int(deep), name, time.time()),
         )
     _BOT_FILES[bot_id] = path
     return os.path.basename(path)
@@ -99,6 +99,7 @@ def _read_bot(path: str, bot_id: str | None = None) -> dict | None:
                 d["starters"] = json.loads(d.get("starters") or "[]")
             except Exception:
                 d["starters"] = []
+            d["deep"] = bool(d.get("deep"))
             d["db_file"] = os.path.basename(path)
             _BOT_FILES[d["id"]] = path
             return d

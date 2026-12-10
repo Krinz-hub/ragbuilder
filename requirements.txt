@@ -2,4 +2,5 @@ fastapi
 uvicorn
 httpx
 trafilatura
+pypdf
 # optional, for JS-heavy sites: playwright (then: playwright install chromium)

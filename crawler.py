@@ -1,22 +1,116 @@
-"""Stage A+B: discover pages, fetch, extract clean Markdown."""
-import asyncio, html as html_lib, os, re, hashlib
+"""Stage A+B: discover pages & documents, fetch, extract clean Markdown (standard & deep mode)."""
+import asyncio, html as html_lib, io, json, os, re, hashlib
 from collections import deque
+from html.parser import HTMLParser
 from urllib.parse import urlparse, urljoin
 from urllib.robotparser import RobotFileParser
 import httpx, trafilatura
 
 UA = "RagBuilderBot/0.1 (+respects robots.txt)"
-SKIP = re.compile(r"\.(png|jpe?g|gif|svg|webp|pdf|zip|css|js|ico|mp4|xml)(\?|$)", re.I)
+SKIP_STATIC = re.compile(r"\.(png|jpe?g|gif|svg|webp|zip|css|js|ico|mp4|mp3|woff2?|ttf|eot)(\?|$)", re.I)
+SKIP_STD = re.compile(r"\.(png|jpe?g|gif|svg|webp|pdf|zip|css|js|ico|mp4|mp3|woff2?|ttf|eot|xml)(\?|$)", re.I)
+DOC_EXT = re.compile(r"\.(pdf|txt|md|csv|json)(\?|$)", re.I)
 
-def extract(html: str):
+class _TextFallback(HTMLParser):
+    """Lightweight HTML text extractor for hidden tabs/accordions/articles missed by main-content heuristics."""
+    def __init__(self):
+        super().__init__()
+        self._skip = 0
+        self._parts: list[str] = []
+
+    def handle_starttag(self, tag, attrs):
+        if tag in ("script", "style", "svg", "nav"):
+            self._skip += 1
+        elif tag in ("p", "div", "li", "tr", "h1", "h2", "h3", "h4", "h5", "h6", "br", "section", "article"):
+            self._parts.append("\n")
+
+    def handle_endtag(self, tag):
+        if tag in ("script", "style", "svg", "nav") and self._skip > 0:
+            self._skip -= 1
+
+    def handle_data(self, data):
+        if not self._skip:
+            t = data.strip()
+            if t:
+                self._parts.append(t + " ")
+
+def _extract_jsonld(html: str) -> list[str]:
+    blocks = re.findall(r'<script[^>]+type=["\']application/ld\+json["\'][^>]*>(.*?)</script>', html, re.I | re.S)
+    lines: list[str] = []
+    def walk(obj):
+        if isinstance(obj, list):
+            for x in obj: walk(x)
+        elif isinstance(obj, dict):
+            vals = []
+            for k in ("@type", "name", "headline", "title", "description", "text", "telephone", "email", "url", "streetAddress", "addressLocality", "startDate"):
+                v = obj.get(k)
+                if isinstance(v, str) and v.strip():
+                    vals.append(f"{k}: {v.strip()}")
+            if vals:
+                lines.append(" | ".join(vals))
+            for k, v in obj.items():
+                if isinstance(v, (dict, list)):
+                    walk(v)
+    for b in blocks:
+        try:
+            walk(json.loads(html_lib.unescape(b.strip())))
+        except Exception:
+            continue
+    return lines
+
+def _extract_hidden_supplement(html: str, existing_md: str) -> str:
+    extra: list[str] = []
+    jsonld = _extract_jsonld(html)
+    if jsonld:
+        extra.append("### Structured Data\n" + "\n".join(dict.fromkeys(jsonld)))
+    parser = _TextFallback()
+    try:
+        parser.feed(html)
+    except Exception:
+        pass
+    norm_existing = re.sub(r"\s+", " ", existing_md).lower()
+    missed = []
+    for raw_line in "".join(parser._parts).splitlines():
+        ln = re.sub(r"\s+", " ", raw_line).strip()
+        if len(ln) >= 25 and ln[:35].lower() not in norm_existing:
+            missed.append(ln)
+    if missed:
+        extra.append("### Additional Page Content\n" + "\n".join(dict.fromkeys(missed[:120])))
+    return "\n\n".join(extra)
+
+def extract(html: str, deep: bool = False):
     md = trafilatura.extract(html, output_format="markdown", include_tables=True,
                              favor_recall=True, include_comments=False) or ""
     meta = trafilatura.extract_metadata(html)
     title = (meta.title if meta and meta.title else "") or ""
+    if not title:
+        m = re.search(r"<title[^>]*>(.*?)</title>", html, re.I | re.S)
+        if m:
+            title = html_lib.unescape(re.sub(r"\s+", " ", m.group(1))).strip()
+    if deep:
+        supp = _extract_hidden_supplement(html, md)
+        if supp:
+            md = (md + "\n\n" + supp).strip()
     return title.strip(), md.strip()
 
+def extract_pdf(raw: bytes, url: str) -> tuple[str, str]:
+    title = os.path.basename(urlparse(url).path) or url
+    try:
+        from pypdf import PdfReader
+        reader = PdfReader(io.BytesIO(raw))
+        if reader.metadata and reader.metadata.title:
+            title = str(reader.metadata.title).strip() or title
+        pages = []
+        for idx, page in enumerate(reader.pages[:60], 1):
+            txt = (page.extract_text() or "").strip()
+            if txt:
+                pages.append(f"## Page {idx}\n{txt}")
+        return title, "\n\n".join(pages).strip()
+    except Exception:
+        return title, ""
+
 async def render_js(url: str) -> str:
-    """Playwright fallback, only used when USE_PLAYWRIGHT=1 and static extraction is thin."""
+    """Playwright fallback, used when USE_PLAYWRIGHT=1 (or Playwright is installed in deep mode) and static extraction is thin."""
     from playwright.async_api import async_playwright
     async with async_playwright() as p:
         b = await p.chromium.launch()
@@ -26,49 +120,129 @@ async def render_js(url: str) -> str:
         await b.close()
         return html
 
-async def crawl(start: str, max_pages: int = 40, on_progress=None):
+def _discover_links(html: str, base_url: str, allowed_hosts: set[str], deep: bool) -> list[str]:
+    patterns = [r'href=["\']([^"\']+)["\']']
+    if deep:
+        patterns += [
+            r'(?:data-href|data-url|action)=["\']([^"\']+)["\']',
+            r'<iframe[^>]+src=["\']([^"\']+)["\']',
+            r'(?:location\.href|window\.location(?:\.href)?)\s*=\s*["\']([^"\']+)["\']',
+            r'window\.open\(\s*["\']([^"\']+)["\']',
+        ]
+    out = []
+    for pat in patterns:
+        for raw in re.findall(pat, html, re.I):
+            link = urljoin(base_url, html_lib.unescape(raw.strip())).split("#")[0]
+            if urlparse(link).netloc in allowed_hosts and link.startswith("http"):
+                out.append(link)
+    return out
+
+async def _seed_discovery(c: httpx.AsyncClient, origin: str, allowed_hosts: set[str], robots_text: str, deep: bool) -> list[str]:
+    seeds: list[str] = []
+    sitemaps = [origin + "/sitemap.xml"]
+    if deep:
+        sitemaps += [origin + "/sitemap_index.xml", origin + "/wp-sitemap.xml"]
+        for line in robots_text.splitlines():
+            if line.lower().startswith("sitemap:"):
+                sm = line.split(":", 1)[1].strip()
+                if urlparse(sm).netloc in allowed_hosts:
+                    sitemaps.append(sm)
+    seen_sm, sm_queue = set(), deque(dict.fromkeys(sitemaps))
+    while sm_queue and len(seen_sm) < (15 if deep else 1):
+        sm_url = sm_queue.popleft()
+        if sm_url in seen_sm:
+            continue
+        seen_sm.add(sm_url)
+        try:
+            r = await c.get(sm_url)
+            if r.status_code != 200:
+                continue
+            for loc in re.findall(r"<loc>\s*(.*?)\s*</loc>", r.text, re.I):
+                loc = html_lib.unescape(loc.strip())
+                if urlparse(loc).netloc not in allowed_hosts:
+                    continue
+                if loc.endswith(".xml") and deep:
+                    sm_queue.append(loc)
+                elif not loc.endswith(".xml"):
+                    seeds.append(loc)
+        except Exception:
+            continue
+    if deep:
+        for feed in ("/feed", "/rss.xml", "/atom.xml"):
+            try:
+                r = await c.get(origin + feed)
+                if r.status_code == 200 and ("<rss" in r.text.lower() or "<feed" in r.text.lower()):
+                    for loc in re.findall(r"<link[^>]*>([^<]+)</link>|<link[^>]+href=[\"']([^\"']+)[\"']", r.text, re.I):
+                        u = html_lib.unescape((loc[0] or loc[1]).strip())
+                        if urlparse(u).netloc in allowed_hosts and u.startswith("http"):
+                            seeds.append(u)
+            except Exception:
+                continue
+    return seeds
+
+async def crawl(start: str, max_pages: int = 40, on_progress=None, deep: bool = False):
     u0 = urlparse(start); host = u0.netloc; bare = host.removeprefix("www.")
     allowed_hosts = {host, bare, "www." + bare}
     origin = f"{u0.scheme}://{host}"
     pages, seen, hashes = [], set(), set()
-    async with httpx.AsyncClient(follow_redirects=True, timeout=20, headers={"User-Agent": UA}) as c:
+    skip_re = SKIP_STATIC if deep else SKIP_STD
+    delay = 0.05 if deep else 0.15
+
+    async with httpx.AsyncClient(follow_redirects=True, timeout=25 if deep else 20, headers={"User-Agent": UA}) as c:
         rp = RobotFileParser()
+        robots_text = ""
         try:
             r = await c.get(origin + "/robots.txt")
-            rp.parse(r.text.splitlines() if r.status_code == 200 else [])
+            if r.status_code == 200:
+                robots_text = r.text
+                rp.parse(robots_text.splitlines())
+            else:
+                rp.parse([])
         except Exception:
             rp.parse([])
         queue = deque([start])
-        try:  # sitemap seeds
-            r = await c.get(origin + "/sitemap.xml")
-            if r.status_code == 200:
-                queue.extend(x for x in re.findall(r"<loc>\s*(.*?)\s*</loc>", r.text)
-                             if urlparse(x).netloc in allowed_hosts and not x.endswith(".xml"))
-        except Exception:
-            pass
+        queue.extend(await _seed_discovery(c, origin, allowed_hosts, robots_text, deep))
+
         while queue and len(pages) < max_pages:
             url = queue.popleft().split("#")[0].rstrip("/") or start
-            if url in seen or SKIP.search(url) or not rp.can_fetch(UA, url):
+            if url in seen or skip_re.search(url) or not rp.can_fetch(UA, url):
                 continue
             seen.add(url)
             try:
                 r = await c.get(url)
-                if r.status_code >= 400 or "html" not in r.headers.get("content-type", "").lower():
+                if r.status_code >= 400:
                     continue
-                html = r.text
-                title, md = extract(html)
-                if len(md) < 200 and os.getenv("USE_PLAYWRIGHT"):
-                    html = await render_js(url); title, md = extract(html)
+                ctype = r.headers.get("content-type", "").lower()
+                final_url = str(r.url).rstrip("/") or url
+
+                if deep and ("application/pdf" in ctype or url.lower().endswith(".pdf")):
+                    if len(r.content) <= 15_000_000:
+                        title, md = extract_pdf(r.content, final_url)
+                        html = ""
+                    else:
+                        continue
+                elif deep and any(t in ctype for t in ("text/plain", "text/markdown", "text/csv", "application/json")):
+                    title = os.path.basename(urlparse(final_url).path) or final_url
+                    md = r.text[:200_000].strip()
+                    html = ""
+                elif "html" in ctype:
+                    html = r.text
+                    title, md = extract(html, deep=deep)
+                    if len(md) < 200 and (os.getenv("USE_PLAYWRIGHT") or deep):
+                        try:
+                            html = await render_js(url); title, md = extract(html, deep=deep)
+                        except Exception:
+                            pass
+                else:
+                    continue
             except Exception:
                 continue
+
             h = hashlib.md5(md.encode()).hexdigest()
-            if md and h not in hashes:           # dedupe identical content
-                hashes.add(h); pages.append((str(r.url).rstrip("/") or url, title or url, md))
+            if md and h not in hashes:
+                hashes.add(h); pages.append((final_url, title or url, md))
                 if on_progress: on_progress(len(pages))
-            base_url = str(r.url)
-            for href in re.findall(r'href=["\']([^"\']+)["\']', html):
-                link = urljoin(base_url, html_lib.unescape(href.strip())).split("#")[0]
-                if urlparse(link).netloc in allowed_hosts and link.startswith("http"):
-                    queue.append(link)
-            await asyncio.sleep(0.15)             # politeness
+            if html:
+                queue.extend(_discover_links(html, str(r.url), allowed_hosts, deep))
+            await asyncio.sleep(delay)
     return pages

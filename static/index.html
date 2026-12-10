@@ -124,7 +124,7 @@ pre{background:#0D1022;color:var(--sand);border:3px solid var(--border);padding:
    <div class="side-hdr"><h2>Build new RAG</h2><button id="closeAdd" class="btn sec sm" type="button">Hide</button></div>
    <label for="url">Website address</label><input id="url" type="url" required placeholder="https://example.com">
    <label for="bname">Assistant name (optional)</label><input id="bname" type="text" placeholder="e.g. Support Assistant">
-   <label for="max">Pages to read (<span id="maxLabel">max <span id="maxCap">200</span></span>)</label><input id="max" type="number" min="1" max="200" value="40">
+   <label for="max">Pages to read (<span id="maxLabel">max 200</span>)</label><input id="max" type="number" min="1" max="200" value="40">
    <label style="display:flex;gap:8px;align-items:flex-start;cursor:pointer;color:var(--ink);margin:10px 0 4px">
     <input id="deep" type="checkbox" style="width:auto;margin-top:3px">
     <span><strong>Deep crawler</strong><br><small class="muted">Read PDFs, nested sitemaps/feeds, hidden JSON-LD &amp; extra articles (up to 500 pages)</small></span>
@@ -224,8 +224,7 @@ function syncAddLimits(){
  const d=$('#deep').checked,u=$('#unlim').checked;
  $('#max').disabled=u;
  $('#max').max=d?500:200;
- $('#maxCap').textContent=d?'500':'200';
- $('#maxLabel').innerHTML=u?'unlimited':`max <span id="maxCap">${d?500:200}</span>`;
+ $('#maxLabel').textContent=u?'unlimited':`max ${d?500:200}`;
  if(!u){if(d&&+$('#max').value===40)$('#max').value=100;else if(!d&&+$('#max').value>200)$('#max').value=200}
 }
 $('#deep').onchange=syncAddLimits;$('#unlim').onchange=syncAddLimits;

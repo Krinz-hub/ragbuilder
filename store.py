@@ -22,7 +22,7 @@ def _ensure_schema(c: sqlite3.Connection):
         name text default '', greeting text default 'Hi! How can I help?',
         system_prompt text default '', color text default '#1b7a6e',
         starters text default '[]', allowed_origins text default '',
-        contact_info text default '', aliases text default '',
+        contact_info text default '', aliases text default '', chat_model text default '',
         refresh_hours int default 0, last_crawled_at real default 0, created_at real default 0
     );
     create table if not exists chunks(
@@ -40,14 +40,16 @@ def _ensure_schema(c: sqlite3.Connection):
     );
     """)
     cols = {r[1] for r in c.execute("pragma table_info(bots)")}
-    if "aliases" not in cols:
-        c.execute("alter table bots add column aliases text default ''")
+    for col in ("aliases", "chat_model"):
+        if col not in cols:
+            c.execute(f"alter table bots add column {col} text default ''")
 
 def _migrate_once(c: sqlite3.Connection, path: str):
     if path not in _MIGRATED:
         cols = {r[1] for r in c.execute("pragma table_info(bots)")}
-        if "aliases" not in cols:
-            c.execute("alter table bots add column aliases text default ''")
+        for col in ("aliases", "chat_model"):
+            if col not in cols:
+                c.execute(f"alter table bots add column {col} text default ''")
         _MIGRATED.add(path)
 
 def init():

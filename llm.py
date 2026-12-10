@@ -1,9 +1,26 @@
 """Stage E: grounded generation via a LOCAL OpenAI-compatible server (Ollama, LM Studio, llama.cpp, vLLM)."""
-import os, re, httpx
+import os, re, shutil, subprocess, httpx
 
 LLM_BASE = os.getenv("LLM_BASE", "http://localhost:11434/v1")   # Ollama default
 LLM_MODEL = os.getenv("LLM_MODEL", "qwen2.5:7b-instruct")
+_ACTIVE_MODEL: str | None = os.getenv("LLM_MODEL") or None
 _EMBED_HINTS = ("embed", "bge-", "minilm")
+
+def set_active_model(model: str | None):
+    global _ACTIVE_MODEL
+    _ACTIVE_MODEL = (model or "").strip() or None
+
+def list_ollama_cli_models() -> list[str]:
+    """Read locally installed Ollama models even when ollama serve is stopped."""
+    ollama_bin = shutil.which("ollama")
+    if not ollama_bin:
+        return []
+    try:
+        out = subprocess.check_output([ollama_bin, "list"], text=True, timeout=5)
+        lines = [ln.split()[0] for ln in out.splitlines()[1:] if ln.strip()]
+        return [m for m in lines if not any(h in m.lower() for h in _EMBED_HINTS)]
+    except Exception:
+        return []
 
 SYSTEM = """You are {role}, a friendly and helpful human-like assistant for {url}.
 Talk naturally and warmly—like a knowledgeable teammate chatting with a visitor (never stiff or robotic).
@@ -28,13 +45,14 @@ def is_smalltalk(text: str) -> bool:
 def resolve_model_match(model: str, models: list[str]) -> bool:
     return any(m == model or m.startswith(model + ":") or model.startswith(m + ":") for m in models)
 
-async def resolve_model(client=None) -> tuple[str, list[str], bool]:
+async def resolve_model(client=None, preferred: str | None = None) -> tuple[str, list[str], bool]:
     """Return (active_chat_model, available_models, server_up) from the local OpenAI-compatible server."""
     async def _fetch(c):
         r = await c.get(LLM_BASE + "/models")
         r.raise_for_status()
         return [m["id"] for m in r.json().get("data", [])]
 
+    target = (preferred or "").strip() or _ACTIVE_MODEL or LLM_MODEL
     try:
         if client is not None:
             models = await _fetch(client)
@@ -42,15 +60,15 @@ async def resolve_model(client=None) -> tuple[str, list[str], bool]:
             async with httpx.AsyncClient(timeout=3) as c:
                 models = await _fetch(c)
     except Exception:
-        return LLM_MODEL, [], False
+        return target, [], False
 
-    if resolve_model_match(LLM_MODEL, models):
-        return LLM_MODEL, models, True
-    if not os.getenv("LLM_MODEL"):
+    if resolve_model_match(target, models):
+        return target, models, True
+    if not (preferred or "").strip() and not _ACTIVE_MODEL:
         chat_models = [m for m in models if not any(h in m.lower() for h in _EMBED_HINTS)]
         if chat_models:
             return chat_models[0], models, True
-    return LLM_MODEL, models, True
+    return target, models, True
 
 MAX_CTX_CHARS = 6000
 MAX_HIST_CHARS = 400
@@ -72,7 +90,7 @@ async def chat_smalltalk(question: str, history: list, site: str, bot: dict | No
     msgs.append({"role": "user", "content": question})
     try:
         async with httpx.AsyncClient(timeout=60) as c:
-            model, _, _ = await resolve_model(c)
+            model, _, _ = await resolve_model(c, preferred=bot.get("chat_model"))
             r = await c.post(LLM_BASE + "/chat/completions",
                 headers={"Authorization": "Bearer " + os.getenv("LLM_API_KEY", "local")},
                 json={"model": model, "messages": msgs, "temperature": 0.6, "max_tokens": 180})
@@ -134,7 +152,7 @@ async def answer(question, history, passages, site, bot=None):
     msgs.append({"role": "user", "content": f"Context:\n{ctx}\n\nQuestion: {question}"})
     try:
         async with httpx.AsyncClient(timeout=180) as c:
-            model, _, _ = await resolve_model(c)
+            model, _, _ = await resolve_model(c, preferred=bot.get("chat_model"))
             r = await c.post(LLM_BASE + "/chat/completions",
                 headers={"Authorization": "Bearer " + os.getenv("LLM_API_KEY", "local")},
                 json={"model": model, "messages": msgs, "temperature": 0.3, "max_tokens": 550})

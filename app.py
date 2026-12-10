@@ -73,6 +73,7 @@ class BotPatch(BaseModel):
     allowed_origins: str | None = None
     contact_info: str | None = None
     aliases: str | None = None
+    chat_model: str | None = None
     refresh_hours: int | None = None
     max_pages: int | None = None
     deep: bool | None = None
@@ -170,7 +171,7 @@ def get_bot(bot_id: str):
 def update_bot(bot_id: str, p: BotPatch):
     bot = get_bot(bot_id)
     updates = {}
-    for k in ("name", "greeting", "system_prompt", "color", "allowed_origins", "contact_info", "aliases"):
+    for k in ("name", "greeting", "system_prompt", "color", "allowed_origins", "contact_info", "aliases", "chat_model"):
         v = getattr(p, k)
         if v is not None:
             updates[k] = v.strip()
@@ -395,14 +396,25 @@ async def stop_server():
             break
     return await health()
 
+class ModelChoice(BaseModel):
+    model: str
+
+@app.post("/api/server/model", dependencies=[Depends(require_admin)])
+async def set_model(body: ModelChoice):
+    llm.set_active_model(body.model)
+    return await health()
+
 @app.get("/api/health")
 async def health():
     async with httpx.AsyncClient(timeout=3) as c:
         model, models, server_up = await llm.resolve_model(c)
     embed_model = await store.resolve_embed_model() if server_up else os.getenv("EMBED_MODEL")
+    chat_models = [m for m in models if not any(h in m.lower() for h in llm._EMBED_HINTS)]
+    installed = chat_models if server_up else llm.list_ollama_cli_models()
     return {
         "server": server_up,
         "models": models,
+        "installed_models": installed,
         "chat_model": model,
         "embed_model": embed_model,
         "auth_required": bool(os.getenv("ADMIN_KEY")),

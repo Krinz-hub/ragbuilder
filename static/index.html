@@ -23,6 +23,7 @@ header{
 header h1{font-size:21px;color:var(--sand);display:flex;align-items:center;gap:10px}
 header h1::before{content:"■";color:var(--crimson);font-size:18px;text-shadow:2px 2px 0 var(--shadow)}
 .hdr-r{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+#modelSel{width:auto;min-width:170px;padding:6px 10px;font-family:ui-monospace,monospace;font-size:12px;font-weight:700;background:var(--panel2);color:var(--sand);border:3px solid var(--border);box-shadow:3px 3px 0 var(--shadow);cursor:pointer}
 #health{
  font-family:ui-monospace,monospace;font-size:12px;font-weight:700;padding:6px 12px;
  background:var(--sage);color:#fff;border:3px solid var(--border);box-shadow:3px 3px 0 var(--shadow)
@@ -108,6 +109,7 @@ pre{background:#0D1022;color:var(--sand);border:3px solid var(--border);padding:
  <h1>RAG Builder</h1>
  <div class="hdr-r">
   <button id="authBtn" class="btn sec sm" style="display:none">Set Admin Key</button>
+  <select id="modelSel" aria-label="Local chat model" title="Choose installed local model" style="display:none"></select>
   <span id="health">Checking local model…</span>
   <button id="srvBtn" class="btn sm" style="display:none">Start server</button>
  </div>
@@ -138,7 +140,7 @@ pre{background:#0D1022;color:var(--sand);border:3px solid var(--border);padding:
  <section class="panel" id="detail"><div class="empty">Select a RAG on the left to chat, or click + New RAG to build one.</div></section>
 </main>
 <script>
-const $=s=>document.querySelector(s);let bots=[],cur=null,tab='test',hist=[],srvUp=false;
+const $=s=>document.querySelector(s);let bots=[],cur=null,tab='test',hist=[],srvUp=false,installedModels=[],activeModel='';
 let adminKey=localStorage.getItem('rag_admin_key')||'';
 const api=async(p,o={})=>{
  const headers={'Content-Type':'application/json',...(o.headers||{})};
@@ -159,9 +161,19 @@ $('#newBtn').onclick=()=>{$('#add').style.display='block';$('#url').focus()};
 $('#closeAdd').onclick=()=>{$('#add').style.display='none'};
 
 function renderHealth(h){
- const box=$('#health'),sb=$('#srvBtn');box.className='';
+ const box=$('#health'),sb=$('#srvBtn'),ms=$('#modelSel');box.className='';
  if(h&&h.auth_required)$('#authBtn').style.display='inline-block';
  srvUp=!!(h&&h.server);
+ installedModels=(h&&h.installed_models)||[];
+ activeModel=(h&&h.chat_model)||'';
+ if(installedModels.length){
+  ms.style.display='inline-block';
+  const curVal=ms.value;
+  ms.replaceChildren();
+  const opts=[...new Set([...installedModels,...(activeModel?[activeModel]:[])])];
+  opts.forEach(m=>{const o=el('option','',m);o.value=m;if(m===activeModel)o.selected=true;ms.append(o)});
+  if(!activeModel&&curVal)ms.value=curVal;
+ }else{ms.style.display='none'}
  sb.style.display='inline-block';sb.disabled=false;
  sb.className=srvUp?'btn sec sm':'btn sm';
  sb.textContent=srvUp?'Stop server':'Start server';
@@ -170,6 +182,13 @@ function renderHealth(h){
  if(miss.length){box.className='bad';box.textContent='Missing model: ollama pull '+miss[0]}
  else box.textContent=`Local model ready · ${h.chat_model} (${h.embed_model||'BM25'})`;
 }
+$('#modelSel').onchange=async()=>{
+ const m=$('#modelSel').value;if(!m)return;
+ $('#modelSel').disabled=true;
+ try{const h=await api('/api/server/model',{method:'POST',body:JSON.stringify({model:m})});renderHealth(h)}
+ catch(e){alert('Failed to switch model: '+e.message);await health()}
+ $('#modelSel').disabled=false;
+};
 async function health(){
  const h=await api('/api/health').catch(()=>null);
  renderHealth(h);
@@ -340,11 +359,16 @@ function custom(){
  const ul=el('input');ul.type='checkbox';ul.checked=isUnlim;ul.style.width='auto';
  ul.onchange=()=>{mp.disabled=ul.checked};
  ulWrap.append(ul,document.createTextNode('No page & depth limit (click Re-read site after saving)'));
+ const cm=el('select');
+ const defOpt=el('option','',`Default (${activeModel||'auto'})`);defOpt.value='';cm.append(defOpt);
+ [...new Set([...installedModels,...(b.chat_model?[b.chat_model]:[])])].forEach(m=>{
+  const o=el('option','',m);o.value=m;if((b.chat_model||'')===m)o.selected=true;cm.append(o);
+ });
  const sv=el('button','btn','Save settings');sv.style.marginTop='12px';
  const msg=el('span','muted');msg.style.marginLeft='10px';
- f.append(g1,el('label','','Greeting message'),gr,el('label','','Custom assistant instructions'),sp,el('label','','Aliases / Synonyms (alias = canonical term)'),al,el('label','','Starter questions (one per line)'),st,g2,g3,dpWrap,ulWrap,sv,msg);
+ f.append(g1,el('label','','Chat model (installed locally)'),cm,el('label','','Greeting message'),gr,el('label','','Custom assistant instructions'),sp,el('label','','Aliases / Synonyms (alias = canonical term)'),al,el('label','','Starter questions (one per line)'),st,g2,g3,dpWrap,ulWrap,sv,msg);
  f.onsubmit=async e=>{e.preventDefault();sv.disabled=true;
-  const updated=await api(`/api/bots/${b.id}`,{method:'PATCH',body:JSON.stringify({name:n.value,color:c.value,greeting:gr.value,system_prompt:sp.value,aliases:al.value,starters:st.value.split('\n').filter(Boolean),allowed_origins:ao.value,contact_info:ci.value,refresh_hours:+rh.value,max_pages:ul.checked?0:+mp.value,deep:dp.checked,unlimited:ul.checked})});
+  const updated=await api(`/api/bots/${b.id}`,{method:'PATCH',body:JSON.stringify({name:n.value,color:c.value,chat_model:cm.value,greeting:gr.value,system_prompt:sp.value,aliases:al.value,starters:st.value.split('\n').filter(Boolean),allowed_origins:ao.value,contact_info:ci.value,refresh_hours:+rh.value,max_pages:ul.checked?0:+mp.value,deep:dp.checked,unlimited:ul.checked})});
   bots=bots.map(x=>x.id===updated.id?updated:x);sv.disabled=false;msg.textContent='Saved!';setTimeout(()=>msg.textContent='',2000);load()};
  B.append(f);
 }

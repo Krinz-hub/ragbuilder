@@ -247,6 +247,7 @@ function custom(){
  g1.append(d1,d2);
  const gr=el('input');gr.type='text';gr.value=b.greeting||'Hi! How can I help?';
  const sp=el('textarea');sp.rows=3;sp.value=b.system_prompt||'';sp.placeholder='e.g. Be warm and concise. Encourage students to visit the campus office.';
+ const al=el('textarea');al.rows=2;al.value=b.aliases||'';al.placeholder='Alias rules, one per line: e.g. hod aiml = Devendra Prasad';
  const st=el('textarea');st.rows=3;st.value=(b.starters||[]).join('\n');st.placeholder='One starter question per line (max 5)';
  const g2=el('div','grid2');
  const ao=el('input');ao.type='text';ao.value=b.allowed_origins||'';ao.placeholder='e.g. hsm.edu.np, *.hsm.edu.np (blank = any)';
@@ -271,9 +272,9 @@ function custom(){
  ulWrap.append(ul,document.createTextNode('No page & depth limit (click Re-read site after saving)'));
  const sv=el('button','btn','Save settings');sv.style.marginTop='12px';
  const msg=el('span','muted');msg.style.marginLeft='10px';
- f.append(g1,el('label','','Greeting message'),gr,el('label','','Custom assistant instructions'),sp,el('label','','Starter questions (one per line)'),st,g2,g3,dpWrap,ulWrap,sv,msg);
+ f.append(g1,el('label','','Greeting message'),gr,el('label','','Custom assistant instructions'),sp,el('label','','Aliases / Synonyms (alias = canonical term)'),al,el('label','','Starter questions (one per line)'),st,g2,g3,dpWrap,ulWrap,sv,msg);
  f.onsubmit=async e=>{e.preventDefault();sv.disabled=true;
-  const updated=await api(`/api/bots/${b.id}`,{method:'PATCH',body:JSON.stringify({name:n.value,color:c.value,greeting:gr.value,system_prompt:sp.value,starters:st.value.split('\n').filter(Boolean),allowed_origins:ao.value,contact_info:ci.value,refresh_hours:+rh.value,max_pages:ul.checked?0:+mp.value,deep:dp.checked,unlimited:ul.checked})});
+  const updated=await api(`/api/bots/${b.id}`,{method:'PATCH',body:JSON.stringify({name:n.value,color:c.value,greeting:gr.value,system_prompt:sp.value,aliases:al.value,starters:st.value.split('\n').filter(Boolean),allowed_origins:ao.value,contact_info:ci.value,refresh_hours:+rh.value,max_pages:ul.checked?0:+mp.value,deep:dp.checked,unlimited:ul.checked})});
   bots=bots.map(x=>x.id===updated.id?updated:x);sv.disabled=false;msg.textContent='Saved!';setTimeout(()=>msg.textContent='',2000);load()};
  B.append(f);
 }

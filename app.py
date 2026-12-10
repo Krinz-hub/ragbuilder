@@ -72,6 +72,7 @@ class BotPatch(BaseModel):
     starters: list[str] | None = None
     allowed_origins: str | None = None
     contact_info: str | None = None
+    aliases: str | None = None
     refresh_hours: int | None = None
     max_pages: int | None = None
     deep: bool | None = None
@@ -113,6 +114,14 @@ async def build(bot_id, url, max_pages, deep=False):
             raise RuntimeError("No readable content found (try USE_PLAYWRIGHT=1)")
         upd(status="indexing")
         await store.index_pages(bot_id, pages)
+        bot = store.get_bot(bot_id) or {}
+        if not bot.get("starters"):
+            with store.conn(bot_id) as c:
+                sample_rows = [dict(r) for r in c.execute("select title, heading, text from chunks where bot_id=? limit 8", (bot_id,))]
+            starters = await llm.generate_starters(url, sample_rows)
+            if starters:
+                with store.conn(bot_id) as c:
+                    c.execute("update bots set starters=? where id=?", (json.dumps(starters), bot_id))
         upd(status="ready", pages=len(pages), last_crawled_at=time.time())
     except Exception as e:
         upd(status="error", error=str(e))
@@ -160,7 +169,7 @@ def get_bot(bot_id: str):
 def update_bot(bot_id: str, p: BotPatch):
     bot = get_bot(bot_id)
     updates = {}
-    for k in ("name", "greeting", "system_prompt", "color", "allowed_origins", "contact_info"):
+    for k in ("name", "greeting", "system_prompt", "color", "allowed_origins", "contact_info", "aliases"):
         v = getattr(p, k)
         if v is not None:
             updates[k] = v.strip()
@@ -218,6 +227,15 @@ async def add_doc(bot_id: str, doc: ManualDoc):
         raise HTTPException(400, "Content too short")
     doc_id = await store.add_manual_doc(bot_id, doc.title, doc.text, doc.url)
     return {"id": doc_id}
+
+class BulkDocs(BaseModel):
+    items: list[ManualDoc]
+
+@app.post("/api/bots/{bot_id}/docs/bulk", dependencies=[Depends(require_admin)])
+async def add_docs_bulk(bot_id: str, body: BulkDocs):
+    get_bot(bot_id)
+    added = await store.add_manual_docs_bulk(bot_id, [d.model_dump() for d in body.items])
+    return {"added": added}
 
 @app.delete("/api/bots/{bot_id}/docs/{doc_id}", dependencies=[Depends(require_admin)])
 def delete_doc(bot_id: str, doc_id: int):
@@ -290,7 +308,7 @@ async def chat(c: Chat, req: Request):
     if llm.is_smalltalk(c.message):
         ans = await llm.chat_smalltalk(c.message, c.history, bot["url"], bot=bot)
         return {"answer": ans, "sources": [], "question_id": None, "answered": True}
-    passages = await store.search(c.bot_id, c.message, history=c.history)
+    passages = await store.search(c.bot_id, c.message, history=c.history, aliases=bot.get("aliases") or "")
     ans = await llm.answer(c.message, c.history, passages, bot["url"], bot=bot)
     is_unanswered = not passages or llm.looks_unanswered(ans)
     qid = store.log_question(c.bot_id, c.message, not is_unanswered)

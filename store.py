@@ -7,6 +7,7 @@ BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 RAGS_DIR = os.getenv("RAGS_DIR", os.path.join(BASE_DIR, "rags"))
 _EMBED_HINTS = ("embed", "bge-", "minilm")
 _BOT_FILES: dict[str, str] = {}
+_MIGRATED: set[str] = set()
 
 def _site_slug(url: str) -> str:
     host = urlparse(url).netloc.lower().removeprefix("www.").split(":")[0]
@@ -21,8 +22,8 @@ def _ensure_schema(c: sqlite3.Connection):
         name text default '', greeting text default 'Hi! How can I help?',
         system_prompt text default '', color text default '#1b7a6e',
         starters text default '[]', allowed_origins text default '',
-        contact_info text default '', refresh_hours int default 0,
-        last_crawled_at real default 0, created_at real default 0
+        contact_info text default '', aliases text default '',
+        refresh_hours int default 0, last_crawled_at real default 0, created_at real default 0
     );
     create table if not exists chunks(
         id integer primary key autoincrement, bot_id text, url text,
@@ -38,6 +39,16 @@ def _ensure_schema(c: sqlite3.Connection):
         email text, message text, created_at real default 0
     );
     """)
+    cols = {r[1] for r in c.execute("pragma table_info(bots)")}
+    if "aliases" not in cols:
+        c.execute("alter table bots add column aliases text default ''")
+
+def _migrate_once(c: sqlite3.Connection, path: str):
+    if path not in _MIGRATED:
+        cols = {r[1] for r in c.execute("pragma table_info(bots)")}
+        if "aliases" not in cols:
+            c.execute("alter table bots add column aliases text default ''")
+        _MIGRATED.add(path)
 
 def init():
     os.makedirs(RAGS_DIR, exist_ok=True)
@@ -64,6 +75,7 @@ def conn(bot_id: str) -> sqlite3.Connection:
         raise KeyError(f"Unknown bot: {bot_id}")
     c = sqlite3.connect(path, timeout=30)
     c.row_factory = sqlite3.Row
+    _migrate_once(c, path)
     return c
 
 def create_bot(bot_id: str, url: str, max_pages: int, name: str, deep: bool = False) -> str:
@@ -132,8 +144,28 @@ def delete_bot(bot_id: str):
         if os.path.exists(p):
             os.remove(p)
 
+def _split_long_line(line: str, max_chars: int) -> list[str]:
+    if len(line) <= max_chars:
+        return [line]
+    parts, cur = [], ""
+    for sent in re.split(r"(?<=[.!?])\s+", line):
+        if len(sent) > max_chars:
+            if cur:
+                parts.append(cur.strip()); cur = ""
+            for i in range(0, len(sent), max_chars - 80):
+                parts.append(sent[i:i + max_chars - 80].strip())
+        elif len(cur) + len(sent) + 1 > max_chars:
+            if cur:
+                parts.append(cur.strip())
+            cur = sent
+        else:
+            cur = f"{cur} {sent}".strip()
+    if cur:
+        parts.append(cur.strip())
+    return [p for p in parts if p]
+
 def chunk_markdown(md: str, max_chars=1200, overlap_chars=160):
-    """Split on headings, then size-cap with line overlap inside long sections. Returns [(heading, text)]."""
+    """Split on headings, then size-cap with sentence fallback and line overlap. Returns [(heading, text)]."""
     out, heading, buf = [], "", []
 
     def flush(carry_overlap=False):
@@ -143,23 +175,27 @@ def chunk_markdown(md: str, max_chars=1200, overlap_chars=160):
         if carry_overlap and buf:
             kept, total = [], 0
             for ln in reversed(buf):
-                kept.append(ln)
-                total += len(ln) + 1
+                seg = ln[-overlap_chars:].lstrip() if len(ln) > overlap_chars else ln
+                kept.append(seg)
+                total += len(seg) + 1
                 if total >= overlap_chars:
                     break
             buf[:] = list(reversed(kept))
         else:
             buf.clear()
 
-    for line in md.splitlines():
-        m = re.match(r"^(#{1,6})\s+(.+)$", line)
+    for raw_line in md.splitlines():
+        m = re.match(r"^(#{1,6})\s+(.+)$", raw_line)
         if m:
             flush(carry_overlap=False)
             heading = m.group(2).strip()
             continue
-        buf.append(line)
-        if sum(len(x) + 1 for x in buf) > max_chars:
-            flush(carry_overlap=True)
+        for line in _split_long_line(raw_line, max_chars):
+            if buf and sum(len(x) + 1 for x in buf) + len(line) + 1 > max_chars:
+                flush(carry_overlap=True)
+            buf.append(line)
+            if sum(len(x) + 1 for x in buf) > max_chars:
+                flush(carry_overlap=True)
     flush(carry_overlap=False)
     return out
 
@@ -216,6 +252,22 @@ async def index_pages(bot_id, pages):
             [(*r, json.dumps(embs[i]) if embs else None) for i, r in enumerate(rows)],
         )
     return len(rows)
+
+async def add_manual_docs_bulk(bot_id: str, items: list[dict]) -> int:
+    """Bulk-index Q&A pairs or knowledge entries (e.g. from enriched_qa_cache.jsonl)."""
+    clean = [(i.get("title", "").strip() or "FAQ", i.get("text", "").strip(), i.get("url", "").strip()) for i in items if len(i.get("text", "").strip()) >= 5]
+    if not clean:
+        return 0
+    try:
+        embs = await embed([f"{t}\n{tx}" for t, tx, _ in clean])
+    except Exception:
+        embs = None
+    with conn(bot_id) as c:
+        c.executemany(
+            "insert into chunks(bot_id,url,title,heading,text,emb,is_manual) values(?,?,?,?,?,?,1)",
+            [(bot_id, u, "Custom FAQ", t, tx, json.dumps(embs[idx]) if embs else None) for idx, (t, tx, u) in enumerate(clean)],
+        )
+    return len(clean)
 
 async def add_manual_doc(bot_id: str, title: str, text: str, url: str = ""):
     """Index a customer-authored FAQ or knowledge override that survives site re-crawls."""
@@ -307,12 +359,59 @@ def _expand_query(query: str, history: list | None) -> str:
             return f"{query} {prev_users[-1]}"
     return query
 
-async def search(bot_id, query, k=5, history=None):
+_SYNONYM_GROUPS = (
+    {"fee", "fees", "tuition", "cost", "scholarship", "scholarships"},
+    {"hostel", "accommodation", "dorm", "dormitory", "lodging", "transport", "transportation", "bus"},
+    {"location", "locations", "located", "address", "campus", "directions", "where"},
+    {"course", "courses", "program", "programs", "degree", "degrees", "department", "departments"},
+    {"contact", "phone", "email", "helpline", "office"},
+    {"admission", "admissions", "apply", "eligibility", "enroll", "enrollment"},
+)
+_CORE_URL_RE = re.compile(r"\b(about|location|contact|faq|admission|fee|scholarship|program|course|department|overview|eligib)\b", re.I)
+_ARCHIVE_URL_RE = re.compile(r"\b(news|event|blog|gallery|magazine|newsletter|archive)\b", re.I)
+_YEAR_RE = re.compile(r"\b(20[12]\d)\b")
+
+def _expand_aliases(query: str, aliases_raw: str) -> str:
+    low = query.lower()
+    extra: list[str] = []
+    for line in (aliases_raw or "").splitlines():
+        if "=" not in line:
+            continue
+        lhs, rhs = [x.strip() for x in line.split("=", 1)]
+        if not lhs or not rhs:
+            continue
+        if re.search(rf"\b{re.escape(lhs.lower())}\b", low):
+            extra.append(rhs)
+        elif re.search(rf"\b{re.escape(rhs.lower())}\b", low):
+            extra.append(lhs)
+    q_words = set(re.findall(r"\w+", low))
+    for grp in _SYNONYM_GROUPS:
+        if q_words & grp:
+            extra.extend(sorted(grp - q_words))
+    return f"{query} {' '.join(extra)}" if extra else query
+
+def _doc_boost(row: dict, query: str) -> float:
+    w = 1.25 if row.get("is_manual") else 1.0
+    url_head = f"{row.get('url', '')} {row.get('heading', '')}"
+    if _CORE_URL_RE.search(url_head):
+        w *= 1.18
+    elif _ARCHIVE_URL_RE.search(url_head) and not _ARCHIVE_URL_RE.search(query):
+        w *= 0.85
+    yrs = [int(y) for y in _YEAR_RE.findall(f"{row.get('url','')} {row.get('title','')}")]
+    if yrs:
+        max_y = max(yrs)
+        if max_y >= 2025:
+            w *= 1.05
+        elif max_y <= 2022:
+            w *= 0.92
+    return w
+
+async def search(bot_id, query, k=5, history=None, aliases: str = ""):
     with conn(bot_id) as c:
         rows = [dict(r) for r in c.execute("select * from chunks where bot_id=?", (bot_id,))]
     if not rows:
         return []
-    eff_query = _expand_query(query, history)
+    eff_query = _expand_aliases(_expand_query(query, history), aliases)
     q_toks = tok(eff_query)
 
     meta_strs = []
@@ -323,7 +422,7 @@ async def search(bot_id, query, k=5, history=None):
     bm_body = _bm25(q_toks, [tok(r["text"]) for r in rows])
     bm_meta = _bm25(q_toks, [tok(m) for m in meta_strs])
     bm = [
-        (bm_body[i] + 1.8 * bm_meta[i]) * (1.25 if r.get("is_manual") else 1.0)
+        (bm_body[i] + 1.8 * bm_meta[i]) * _doc_boost(r, query)
         for i, r in enumerate(rows)
     ]
 

@@ -81,6 +81,38 @@ async def chat_smalltalk(question: str, history: list, site: str, bot: dict | No
     except Exception:
         return (bot.get("greeting") or "Hi there! How can I help you today?").strip()
 
+def _fallback_starters(passages: list[dict]) -> list[str]:
+    out: list[str] = []
+    for p in passages:
+        h = (p.get("heading") or "").strip()
+        if h and 4 <= len(h) <= 45 and h.lower() not in ("home", "overview", "faq", "additional page content", "structured data"):
+            q = f"Tell me about {h}" if not h.endswith("?") else h
+            if q not in out:
+                out.append(q)
+        if len(out) >= 3:
+            break
+    return out or ["What services or programs do you offer?", "Where are you located?", "How can I contact you?"]
+
+async def generate_starters(site: str, passages: list[dict]) -> list[str]:
+    if not passages:
+        return []
+    sample = "\n".join(f"- {p.get('heading') or p.get('title')}: {p['text'][:180]}" for p in passages[:6])
+    prompt = f"Website: {site}\nTopics:\n{sample}\n\nWrite 3 short, natural visitor questions (one per line, no numbering, <=10 words each) that this website answers."
+    try:
+        async with httpx.AsyncClient(timeout=20) as c:
+            model, _, up = await resolve_model(c)
+            if not up:
+                return _fallback_starters(passages)
+            r = await c.post(LLM_BASE + "/chat/completions",
+                headers={"Authorization": "Bearer " + os.getenv("LLM_API_KEY", "local")},
+                json={"model": model, "messages": [{"role": "user", "content": prompt}], "temperature": 0.4, "max_tokens": 120})
+            r.raise_for_status()
+            lines = [re.sub(r"^[\d.\-*)\s]+", "", ln).strip() for ln in r.json()["choices"][0]["message"]["content"].splitlines()]
+            qs = [ln for ln in lines if 6 <= len(ln) <= 75][:3]
+            return qs or _fallback_starters(passages)
+    except Exception:
+        return _fallback_starters(passages)
+
 async def answer(question, history, passages, site, bot=None):
     bot = bot or {}
     contact = (bot.get("contact_info") or "").strip() or "the site owner"

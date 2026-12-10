@@ -138,6 +138,30 @@ def _discover_links(html: str, base_url: str, allowed_hosts: set[str], deep: boo
                 out.append(link)
     return out
 
+_SOFT404_RE = re.compile(r"\b(404\s*(error|not\s*found)|page\s+not\s+found|web\s+server\s+is\s+down|access\s+denied|just\s+a\s+moment)\b", re.I)
+_PII_RE = re.compile(r"(biodata|student[_-]?records?|aadhaar|marksheet|transcripts?)", re.I)
+
+def _is_junk_content(title: str, md: str, url: str) -> bool:
+    if not md or len(md.strip()) < 30:
+        return True
+    if _PII_RE.search(url) or _PII_RE.search(title):
+        return True
+    head = f"{title} {md[:300]}"
+    if len(md) < 1200 and _SOFT404_RE.search(head):
+        return True
+    if len(md) > 100:
+        alpha = sum(1 for ch in md if ch.isalpha())
+        if alpha / len(md) < 0.30:
+            return True
+    return False
+
+def _doc_key(url: str) -> str | None:
+    path = urlparse(url).path.lower()
+    if not path.endswith(".pdf"):
+        return None
+    name = os.path.basename(path)
+    return re.sub(r"^\d{10,14}[-_]", "", name)
+
 _TRACK_PARAMS = {"fbclid", "gclid", "mc_cid", "mc_eid"}
 
 def _clean_url(url: str, fallback: str) -> str:
@@ -200,7 +224,7 @@ async def crawl(start: str, max_pages: int = 40, on_progress=None, deep: bool = 
     u0 = urlparse(start); host = u0.netloc; bare = host.removeprefix("www.")
     allowed_hosts = {host, bare, "www." + bare}
     origin = f"{u0.scheme}://{host}"
-    pages, seen, hashes = [], set(), set()
+    pages, seen, seen_docs, hashes = [], set(), set(), set()
     unlimited = max_pages <= 0
     skip_re = SKIP_STATIC if deep else SKIP_STD
     delay = 0.05 if deep else 0.15
@@ -224,9 +248,12 @@ async def crawl(start: str, max_pages: int = 40, on_progress=None, deep: bool = 
             if stop_check and stop_check():
                 break
             url = _clean_url(queue.popleft(), start)
-            if url in seen or skip_re.search(url) or not rp.can_fetch(UA, url):
+            dkey = _doc_key(url)
+            if url in seen or (dkey and dkey in seen_docs) or skip_re.search(url) or not rp.can_fetch(UA, url):
                 continue
             seen.add(url)
+            if dkey:
+                seen_docs.add(dkey)
             try:
                 r = await c.get(url)
                 if r.status_code >= 400:
@@ -257,6 +284,8 @@ async def crawl(start: str, max_pages: int = 40, on_progress=None, deep: bool = 
             except Exception:
                 continue
 
+            if _is_junk_content(title, md, final_url):
+                md = ""
             h = hashlib.md5(md.encode()).hexdigest()
             if md and h not in hashes:
                 hashes.add(h); pages.append((final_url, title or url, md))

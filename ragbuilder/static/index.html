@@ -265,9 +265,7 @@ function render(){
  const b=curBot(),D=$('#detail');D.replaceChildren();if(!b)return;
  const h=el('div');h.style.cssText='display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;align-items:center';
  const title=el('div');const hh=el('h2','',b.name||b.url.replace(/^https?:\/\//,''));hh.style.overflowWrap='anywhere';
- const limitTxt=b.max_pages===0?'Unlimited pages':`Max ${b.max_pages||40} pages`;
- const filesTxt=b.pages_file?`rags/${b.db_file} + rags/${b.pages_file}`:`rags/${b.db_file||b.id+'.db'}`;
- title.append(hh,el('small','muted',`${b.url} · ${b.deep?'Deep · ':''}${limitTxt} · ${filesTxt}`));
+ title.append(hh);
  const acts=el('div');acts.style.cssText='display:flex;gap:6px;flex-wrap:wrap';
  const sp=el('button','btn sec sm','Stop & index');sp.id='stopBtn';sp.style.display=b.status==='crawling'?'inline-block':'none';
  sp.onclick=async()=>{sp.disabled=true;await api(`/api/bots/${b.id}/stop`,{method:'POST'})};

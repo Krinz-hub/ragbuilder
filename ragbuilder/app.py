@@ -1,5 +1,5 @@
 """RAG Builder API. Run: uvicorn app:app --reload"""
-import asyncio, contextlib, json, os, shutil, subprocess, time, uuid, httpx
+import asyncio, contextlib, json, os, re, shutil, subprocess, time, uuid, httpx
 from collections import defaultdict
 from contextlib import asynccontextmanager
 from typing import List, Optional
@@ -84,6 +84,7 @@ class Chat(BaseModel):
     bot_id: str
     message: str
     history: list = []
+    session_id: str = ""
 
 class ManualDoc(BaseModel):
     title: str
@@ -100,23 +101,32 @@ class LeadIn(BaseModel):
     name: str = ""
     email: str
     message: str = ""
+    session_id: str = ""
+    page_url: str = ""
 
 async def build(bot_id, url, max_pages, deep=False):
     _stop_flags.discard(bot_id)
     def upd(**kw):
         with store.conn(bot_id) as c:
             c.execute(f"update bots set {','.join(k+'=?' for k in kw)} where id=?", (*kw.values(), bot_id))
+    mode = ("deep" if deep else "standard") + ("+unlimited" if max_pages <= 0 else "")
+    run_id = store.start_crawl_run(bot_id, mode, max_pages)
+    stats = crawler.CrawlStats()
+    idx_stats = None
     try:
         upd(status="crawling")
         pages = await crawler.crawl(
             url, max_pages, on_progress=lambda n: upd(pages=n),
-            deep=deep, stop_check=lambda: bot_id in _stop_flags,
+            deep=deep, stop_check=lambda: bot_id in _stop_flags, stats=stats,
         )
         if not pages:
-            raise RuntimeError("No readable content found (try USE_PLAYWRIGHT=1)")
-        store.save_crawled_pages(bot_id, pages)
+            hint = "; ".join(f"{k}: {v}" for k, v in stats.errors.items())
+            raise RuntimeError("No readable content found" + (f" ({hint})" if hint else "") +
+                               ". If the site needs JavaScript, install Playwright (WITH_JS=1 ./setup.sh).")
         upd(status="indexing")
-        await store.index_pages(bot_id, pages)
+        # A crawl stopped early must not delete pages it simply didn't get to this time.
+        idx_stats = await store.index_pages(bot_id, pages, run_id=run_id, prune=not stats.stopped)
+        store.save_crawled_pages(bot_id)
         bot = store.get_bot(bot_id) or {}
         if not bot.get("starters"):
             with store.conn(bot_id) as c:
@@ -128,8 +138,11 @@ async def build(bot_id, url, max_pages, deep=False):
                 with store.conn(bot_id) as c:
                     c.execute("update bots set starters=? where id=?", (json.dumps(starters), bot_id))
         upd(status="ready", pages=len(pages), last_crawled_at=time.time())
+        store.finish_crawl_run(bot_id, run_id, "stopped" if stats.stopped else "done", stats.to_dict(), idx_stats)
     except Exception as e:
         upd(status="error", error=str(e))
+        with contextlib.suppress(Exception):
+            store.finish_crawl_run(bot_id, run_id, "error", stats.to_dict(), idx_stats, error=str(e))
     finally:
         _stop_flags.discard(bot_id)
 
@@ -156,6 +169,10 @@ def re_split_hosts(raw: str) -> list[str]:
 async def create_bot(b: NewBot, bg: BackgroundTasks):
     if not b.url.startswith("http"):
         raise HTTPException(400, "URL must start with http(s)")
+    try:
+        await crawler.check_url_allowed(b.url)
+    except crawler.UnsafeURL as e:
+        raise HTTPException(400, str(e))
     bot_id = uuid.uuid4().hex[:10]
     max_pages = _clamp_pages(b.max_pages, b.deep, b.unlimited)
     name = b.name.strip() or urlparse(b.url).netloc.removeprefix("www.")
@@ -289,6 +306,34 @@ async def run_eval(bot_id: str):
         raise HTTPException(400, "Bot not ready")
     return await store.eval_retrieval(bot_id)
 
+@app.get("/api/bots/{bot_id}/pages", dependencies=[Depends(require_admin)])
+def list_pages(bot_id: str):
+    get_bot(bot_id)
+    return store.list_pages(bot_id)
+
+@app.get("/api/bots/{bot_id}/pages/{page_id}", dependencies=[Depends(require_admin)])
+def get_page(bot_id: str, page_id: int):
+    get_bot(bot_id)
+    p = store.get_page(bot_id, page_id)
+    if not p:
+        raise HTTPException(404)
+    return p
+
+@app.get("/api/bots/{bot_id}/crawls", dependencies=[Depends(require_admin)])
+def list_crawls(bot_id: str):
+    get_bot(bot_id)
+    return store.list_crawl_runs(bot_id)
+
+@app.get("/api/bots/{bot_id}/conversations", dependencies=[Depends(require_admin)])
+def conversations(bot_id: str, limit: int = 50):
+    get_bot(bot_id)
+    return store.list_conversations(bot_id, max(1, min(limit, 500)))
+
+@app.post("/api/bots/{bot_id}/reembed", dependencies=[Depends(require_admin)])
+async def reembed(bot_id: str):
+    get_bot(bot_id)
+    return {"embedded": await store.reembed_missing(bot_id)}
+
 @app.get("/api/widget/{bot_id}")
 def widget_config(bot_id: str):
     b = store.get_bot(bot_id)
@@ -316,13 +361,29 @@ def _source_label(p: dict) -> str:
     return f"{title} · {slug}" if title and slug and slug.lower() not in title.lower() else (title or slug)
 
 hits = defaultdict(list)
+
+def _client_ip(req: Request) -> str:
+    if os.getenv("TRUST_PROXY") in ("1", "true", "yes"):
+        fwd = req.headers.get("x-forwarded-for", "").split(",")[0].strip()
+        if fwd:
+            return fwd
+    return req.client.host if req.client else "unknown"
+
+def _rate_limit(req: Request, bucket: str, limit: int, window: float = 60.0):
+    key = f"{bucket}:{_client_ip(req)}"
+    now = time.time()
+    hits[key] = [t for t in hits[key] if now - t < window]
+    if len(hits[key]) >= limit:
+        raise HTTPException(429, "Too many requests")
+    hits[key].append(now)
+    if len(hits) > 50_000:  # bound memory under abuse
+        for k in [k for k, v in hits.items() if not v or now - v[-1] > window]:
+            hits.pop(k, None)
+
 @app.post("/api/chat")
 async def chat(c: Chat, req: Request):
-    ip = req.client.host if req.client else "unknown"; now = time.time()
-    hits[ip] = [t for t in hits[ip] if now - t < 60]
-    if len(hits[ip]) >= 20:
-        raise HTTPException(429, "Too many requests")
-    hits[ip].append(now)
+    _rate_limit(req, "chat", int(os.getenv("CHAT_RATE_LIMIT", "20")))
+    t0 = time.time()
     bot = store.get_bot(c.bot_id)
     if not bot or bot["status"] != "ready":
         raise HTTPException(404, "Bot not ready")
@@ -334,7 +395,6 @@ async def chat(c: Chat, req: Request):
     passages = await store.search(c.bot_id, c.message, history=c.history, aliases=bot.get("aliases") or "")
     ans = await llm.answer(c.message, c.history, passages, bot["url"], bot=bot)
     is_unanswered = not passages or llm.looks_unanswered(ans)
-    qid = store.log_question(c.bot_id, c.message, not is_unanswered)
     seen, sources = set(), []
     if not is_unanswered:
         for p in passages:
@@ -342,20 +402,28 @@ async def chat(c: Chat, req: Request):
             if key not in seen:
                 seen.add(key)
                 sources.append({"title": _source_label(p), "url": p["url"]})
+    qid = store.log_question(c.bot_id, c.message, not is_unanswered, answer=ans, sources=sources,
+                             session_id=c.session_id, latency_ms=int((time.time() - t0) * 1000),
+                             model=bot.get("chat_model") or llm._ACTIVE_MODEL or llm.LLM_MODEL)
     return {"answer": ans, "sources": sources, "question_id": qid, "answered": not is_unanswered}
 
 @app.post("/api/feedback")
-def feedback(f: Feedback):
+def feedback(f: Feedback, req: Request):
+    _rate_limit(req, "feedback", 60)
     store.record_feedback(f.question_id, f.score, bot_id=f.bot_id)
     return {"ok": True}
 
+_EMAIL_RE = re.compile(r"^[^@\s]{1,64}@[^@\s]+\.[^@\s]{2,}$")
+
 @app.post("/api/leads")
-def create_lead(lead: LeadIn):
+def create_lead(lead: LeadIn, req: Request):
+    _rate_limit(req, "leads", 5)
     if not store.get_bot(lead.bot_id):
         raise HTTPException(404, "Bot not found")
-    if "@" not in lead.email:
+    if not _EMAIL_RE.match(lead.email.strip()) or len(lead.email) > 254:
         raise HTTPException(400, "Valid email required")
-    lid = store.add_lead(lead.bot_id, lead.name, lead.email, lead.message)
+    lid = store.add_lead(lead.bot_id, lead.name[:200], lead.email, lead.message[:4000],
+                         session_id=lead.session_id, page_url=lead.page_url)
     return {"id": lid, "ok": True}
 
 _ollama_proc: Optional[subprocess.Popen] = None

@@ -172,7 +172,9 @@ async def answer(question, history, passages, site, bot=None):
         return f"I couldn't find details about that on the site yet—feel free to ask another question or reach out to {contact} directly!"
     blocks, total = [], 0
     for i, p in enumerate(passages):
-        blk = f"[{i+1}] {p['title']} - {p['heading']}\n{p['text']}"
+        where = p.get("section") or p.get("heading") or ""
+        src = f" ({p['url']})" if p.get("url") else ""
+        blk = f"[{i+1}] {p.get('title') or ''}{' - ' + where if where else ''}{src}\n{p['text']}"
         if blocks and total + len(blk) > MAX_CTX_CHARS:
             break
         blocks.append(blk[:MAX_CTX_CHARS])

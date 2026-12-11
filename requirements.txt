@@ -4,3 +4,4 @@ httpx
 trafilatura
 pypdf
 # optional, for JS-heavy sites: playwright (then: playwright install chromium)
+# optional, faster vector search on big sites: numpy

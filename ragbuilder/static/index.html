@@ -106,6 +106,8 @@ input[type=color]{height:42px;padding:3px;cursor:pointer}
 .stats{display:grid;grid-template-columns:repeat(4,1fr);gap:12px;margin-bottom:16px}@media(max-width:700px){.stats{grid-template-columns:repeat(2,1fr)}}
 .stat{border:3px solid var(--border);padding:12px 14px;background:var(--panel2);box-shadow:4px 4px 0 var(--shadow)}
 .stat b{display:block;font-family:ui-monospace,monospace;font-size:24px;color:var(--sand)}
+.tbl{width:100%;border-collapse:collapse;font-size:13px;margin-top:8px}.tbl th,.tbl td{border:2px solid var(--border);padding:6px 8px;text-align:left;vertical-align:top}.tbl th{background:var(--panel2);font-family:ui-monospace,monospace;font-size:11px;text-transform:uppercase}.tbl td a{color:var(--sand);overflow-wrap:anywhere}.tblwrap{max-height:460px;overflow:auto;border:3px solid var(--border);box-shadow:4px 4px 0 var(--shadow)}
+details.conv{border:3px solid var(--border);background:var(--panel2);padding:10px 12px;margin-top:10px;box-shadow:4px 4px 0 var(--shadow)}details.conv summary{cursor:pointer;font-weight:700}
 .card{border:3px solid var(--border);padding:12px 14px;margin-top:10px;background:var(--panel2);display:flex;justify-content:space-between;gap:10px;align-items:flex-start;box-shadow:4px 4px 0 var(--shadow)}
 pre{background:#0D1022;color:var(--sand);border:3px solid var(--border);padding:13px;overflow:auto;font-size:13px;white-space:pre-wrap;word-break:break-all;box-shadow:4px 4px 0 var(--shadow)}
 .muted{color:var(--mute)}.err{color:var(--crimson);font-weight:700}ul.q{padding-left:18px}
@@ -149,7 +151,7 @@ pre{background:#0D1022;color:var(--sand);border:3px solid var(--border);padding:
 <script>
 const $=s=>document.querySelector(s);let bots=[],cur=null,tab='test',hist=[],srvUp=false,installedModels=[],activeModel='';
 const _hp=new URLSearchParams(location.hash.slice(1));
-if(['test','custom','docs','stats','install'].includes(_hp.get('tab')))tab=_hp.get('tab');
+if(['test','custom','docs','pages','stats','install'].includes(_hp.get('tab')))tab=_hp.get('tab');
 if(_hp.get('new')==='1')$('#add').style.display='block';
 let adminKey=localStorage.getItem('rag_admin_key')||'';
 const api=async(p,o={})=>{
@@ -222,7 +224,7 @@ async function load(){
   cur=null;$('#detail').replaceChildren(el('div','empty','Build a website RAG to start chatting.'));
   return
  }
- if(!cur||!bots.some(b=>b.id===cur)){cur=bots[0].id;if(!['test','custom','docs','stats','install'].includes(_hp.get('tab')))tab='test';hist=[];render()}
+ if(!cur||!bots.some(b=>b.id===cur)){cur=bots[0].id;if(!['test','custom','docs','pages','stats','install'].includes(_hp.get('tab')))tab='test';hist=[];render()}
  bots.forEach(b=>{const x=el('button','site');x.setAttribute('aria-current',b.id===cur);
   const t=el('div');t.append(el('b','',b.name||b.url.replace(/^https?:\/\//,'')),el('small','',b.status==='ready'?`${b.pages} pages · ${b.chunks||0} chunks`:b.status==='error'?'Failed':b.status+'…'));
   x.append(t,el('span','dot '+(b.status==='ready'?'ready':b.status==='error'?'error':'busy')));
@@ -293,9 +295,9 @@ async function downloadExport(b,fmt){
 }
 function tabs(){
  const T=$('#tabs');T.replaceChildren();
- [['test','Chat'],['custom','Customize'],['docs','Knowledge & FAQs'],['stats','Analytics & Leads'],['install','Add to your site']].forEach(([k,l])=>{
+ [['test','Chat'],['custom','Customize'],['docs','Knowledge & FAQs'],['pages','Pages & crawls'],['stats','Analytics & Leads'],['install','Add to your site']].forEach(([k,l])=>{
   const x=el('button','',l);x.setAttribute('role','tab');x.setAttribute('aria-selected',k===tab);x.onclick=()=>{tab=k;tabs()};T.append(x)});
- ({test,custom,docs,stats,install})[tab]();
+ ({test,custom,docs,pages,stats,install})[tab]();
 }
 function test(){
  const b=curBot(),B=$('#body');B.replaceChildren();
@@ -441,7 +443,7 @@ async function stats(){
  const [an,lds]=await Promise.all([api(`/api/bots/${b.id}/analytics`),api(`/api/bots/${b.id}/leads`)]).catch(()=>[null,[]]);
  B.replaceChildren();if(!an)return;
  const grid=el('div','stats');
- [['Questions',an.total_questions],['Answer rate',an.answer_rate+'%'],['Helpful',an.helpful_rate==null?'—':an.helpful_rate+'%'],['Leads',an.leads_count]].forEach(([k,v])=>{
+ [['Questions',an.total_questions],['Answer rate',an.answer_rate+'%'],['Helpful',an.helpful_rate==null?'—':an.helpful_rate+'%'],['Leads',an.leads_count],['Conversations',an.sessions??'—'],['Last 7 days',an.questions_last_7d??'—'],['Avg response',an.avg_latency_ms?(an.avg_latency_ms/1000).toFixed(1)+'s':'—'],['Unanswered',an.unanswered_count]].forEach(([k,v])=>{
   const s=el('div','stat');s.append(el('b','',String(v)),el('small','muted',k));grid.append(s);
  });
  B.append(grid);
@@ -460,9 +462,54 @@ async function stats(){
    c.append(addBtn);B.append(c);
   });
  }
+ if((an.top_questions||[]).length){
+  B.append(el('h3','','Top questions'));
+  an.top_questions.forEach(t=>{const c=el('div','card');c.append(el('span','',t.question),el('b','',t.count+'×'));B.append(c)});
+ }
+ const conv=await api(`/api/bots/${b.id}/conversations?limit=30`).catch(()=>[]);
+ B.append(el('h3','','Recent conversations'));
+ if(!conv.length)B.append(el('p','muted','No conversations yet.'));
+ conv.forEach(cv=>{const d=el('details','conv'),sm=el('summary','',`${fmtTime(cv.last_at)} · ${cv.messages} question${cv.messages>1?'s':''}${cv.unanswered?` · ${cv.unanswered} unanswered`:''}`);d.append(sm);
+  cv.turns.forEach(t=>{const q=el('div','m u',t.q),a=el('div','m a');renderMd(a,t.answer||'(no answer stored)');
+   if(t.feedback)a.append(el('small','muted',t.feedback>0?'👍 helpful':'👎 not helpful'));
+   const box=el('div');box.style.cssText='display:flex;flex-direction:column;gap:8px;margin-top:10px';box.append(q,a);d.append(box)});
+  B.append(d)});
  B.append(el('h3','','Captured leads'));
  if(!lds.length)B.append(el('p','muted','No visitor leads captured yet.'));
  else lds.forEach(l=>{const c=el('div','card');const d=el('div');d.append(el('strong','',`${l.name||'Visitor'} · ${l.email}`),el('p','muted',l.message||''));c.append(d);B.append(c)});
+}
+const fmtTime=t=>t?new Date(t*1000).toLocaleString():'—';
+async function pages(){
+ const b=curBot(),B=$('#body');B.replaceChildren(el('p','muted','Loading…'));
+ const [pg,runs]=await Promise.all([api(`/api/bots/${b.id}/pages`),api(`/api/bots/${b.id}/crawls`)]).catch(()=>[[],[]]);
+ B.replaceChildren();
+ const last=runs[0];
+ if(last){
+  const st=last.stats||{};const grid=el('div','stats');
+  [['Pages indexed',last.pages_indexed],['New / changed',`${last.pages_new} / ${last.pages_changed}`],['Unchanged',last.pages_unchanged],['Removed',last.pages_removed],
+   ['Chunks',last.chunks_total],['Embedded / reused',`${last.chunks_embedded} / ${last.chunks_reused}`],['Duplicates skipped',(st.duplicates||0)+(st.near_duplicates||0)],['Crawl time',(st.elapsed_s??'—')+'s']].forEach(([k,v])=>{
+   const x=el('div','stat');x.append(el('b','',String(v)),el('small','muted',k));grid.append(x)});
+  B.append(el('h3','',`Last crawl · ${last.status} · ${fmtTime(last.started_at)}`),grid);
+  const skipped=[['robots.txt',st.skipped_robots],['noindex',st.skipped_noindex],['thin/junk/404',st.skipped_junk],['blocked',st.skipped_unsafe],['JS-rendered',st.js_rendered]].filter(([,v])=>v);
+  const errs=Object.entries(st.errors||{});
+  if(skipped.length||errs.length)B.append(el('p','muted',[...skipped.map(([k,v])=>`${k}: ${v}`),...errs.map(([k,v])=>`error ${k}: ${v}`)].join(' · ')));
+ }
+ B.append(el('h3','',`Indexed pages (${pg.length})`));
+ if(!pg.length){B.append(el('p','muted','No pages stored yet.'))}
+ else{
+  const wrap=el('div','tblwrap'),t=el('table','tbl'),hd=el('tr');
+  ['Page','Type','Words','Chunks','Last changed'].forEach(h=>hd.append(el('th','',h)));t.append(hd);
+  pg.forEach(p=>{const tr=el('tr'),td=el('td'),a=el('a','',p.title||p.url);a.href=p.url;a.target='_blank';a.rel='noopener';
+   td.append(a,el('div','muted',p.url.replace(/^https?:\/\//,'')));
+   tr.append(td,el('td','',(p.content_type||'').replace('text/','').replace('application/','')+(p.js_rendered?' (JS)':'')),el('td','',String(p.word_count)),el('td','',String(p.chunks)),el('td','',fmtTime(p.changed_at)));t.append(tr)});
+  wrap.append(t);B.append(wrap);
+ }
+ if(runs.length>1){
+  B.append(el('h3','','Crawl history'));
+  const t=el('table','tbl'),hd=el('tr');['Started','Mode','Status','Pages','New','Changed','Removed'].forEach(h=>hd.append(el('th','',h)));t.append(hd);
+  runs.forEach(r=>{const tr=el('tr');[fmtTime(r.started_at),r.mode,r.status,r.pages_indexed,r.pages_new,r.pages_changed,r.pages_removed].forEach(v=>tr.append(el('td','',String(v??''))));t.append(tr)});
+  B.append(t);
+ }
 }
 function install(){
  const b=curBot(),B=$('#body');B.replaceChildren();

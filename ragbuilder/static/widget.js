@@ -4,6 +4,7 @@
   const overrideColor = s.dataset.color || "", overrideTitle = s.dataset.title || "";
   let color = overrideColor || "#ECCAB1", title = overrideTitle || "Ask us anything", greeting = "Hi! How can I help?", starters = [];
   const api = new URL(s.src).origin, history = [];
+  const sid = (() => { const k = "rag_sid_" + bot; try { let v = sessionStorage.getItem(k); if (!v) { v = Math.random().toString(36).slice(2) + Date.now().toString(36); sessionStorage.setItem(k, v); } return v; } catch (e) { return Math.random().toString(36).slice(2); } })();
   document.querySelectorAll("[data-rag-widget]").forEach((n) => n.remove());
   const host = document.createElement("div"); host.dataset.ragWidget = bot; document.body.appendChild(host);
   const root = host.attachShadow({ mode: "open" });
@@ -87,7 +88,7 @@
     const w = add("a", "…");
     try {
       const r = await fetch(api + "/api/chat", { method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ bot_id: bot, message: q, history }) });
+        body: JSON.stringify({ bot_id: bot, message: q, history, session_id: sid }) });
       if (!r.ok) throw new Error(r.status);
       const j = await r.json();
       setAnswer(w, j.answer);
@@ -135,8 +136,9 @@
   $("lead").onsubmit = async (e) => {
     e.preventDefault();
     const email = $("le").value.trim(); if (!email) return;
-    await fetch(api + "/api/leads", { method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ bot_id: bot, name: $("ln").value.trim(), email, message: $("lm").value.trim() }) });
+    const r = await fetch(api + "/api/leads", { method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ bot_id: bot, name: $("ln").value.trim(), email, message: $("lm").value.trim(), session_id: sid, page_url: location.href }) }).catch(() => null);
+    if (!r || !r.ok) { add("a", "Sorry, that didn't go through. Please check your email address and try again."); return; }
     $("ln").value = ""; $("le").value = ""; $("lm").value = ""; $("lead").style.display = "none";
     add("a", "Thanks! We've received your contact info and will follow up.");
   };

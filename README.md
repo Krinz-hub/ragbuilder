@@ -41,19 +41,31 @@ flowchart LR
 
 ## Key Features
 
-### 1. Flexible Web & Document Crawling (`crawler.py`)
+### 1. Accurate, Polite, Fast Crawling (`crawler.py`)
+- **Concurrent & polite**: 4 parallel workers (`CRAWL_CONCURRENCY`) behind a shared throttle that honours `robots.txt` `Crawl-delay`, backs off on `429` (`Retry-After`), and retries timeouts / `5xx` with backoff.
+- **Clean extraction**: main-content extraction with a heading-preserving fallback for landing pages and card grids, cookie-banner / menu-line removal, tables kept, page metadata (description, language, published date).
+- **Knows what *not* to index**: `<meta name="robots" content="noindex">` and `X-Robots-Tag`, `rel="nofollow"`, `<link rel="canonical">`, crawler traps (`/cart`, `/wp-admin`, `?replytocom=`, session IDs, endless calendar/filter query variants), exact duplicates and near-duplicates (64-bit SimHash).
+- **Structured data**: JSON-LD `FAQPage` becomes clean `Q:`/`A:` pairs; organisation address, phone, opening hours, prices are captured; `tel:`/`mailto:` footer links in every mode.
+- **JavaScript sites**: single-page apps (React/Next/Vue/Angular shells) are detected and rendered automatically when Playwright is installed, using one shared browser per crawl.
+- **Safe to host**: SSRF guard on every request *and redirect hop* — cloud-metadata addresses are always blocked; set `BLOCK_PRIVATE_URLS=1` on a public server to also block private/loopback networks.
+- **Crawl report**: every run records pages fetched/indexed and why others were skipped (robots, noindex, junk, duplicates, HTTP errors), visible under **Pages & crawls**.
 - **Standard, Deep, and Unlimited Modes**:
   - **Standard**: Respects `robots.txt` and `sitemap.xml`, strips tracking query parameters (`utm_*`, `fbclid`, `gclid`), deduplicates `http://`/`https://` copies, and crawls up to `200` pages.
-  - **Deep Crawler** (`deep=True`, up to `500` pages): Parses `.pdf` documents (`pypdf`), `.txt`/`.md`/`.csv`/`.json` files, nested XML sitemap indexes, RSS/Atom feeds, `<script type="application/ld+json">` structured data, `data-href`/`data-url`/`iframe`/JS links, `tel:`/`mailto:` header & footer contacts, subdomains (`*.domain`), and optional Playwright JS rendering.
+  - **Deep Crawler** (`deep=True`, up to `500` pages): Parses `.pdf` documents (`pypdf`), `.docx` files, `.txt`/`.md`/`.csv`/`.json` files, nested XML sitemap indexes, RSS/Atom feeds, `<script type="application/ld+json">` structured data, `data-href`/`data-url`/`iframe`/JS links, `tel:`/`mailto:` header & footer contacts, subdomains (`*.domain`), and optional Playwright JS rendering.
   - **No Page & Depth Limit** (`max_pages=0` / `unlimited=True`): Crawls the entire reachable host with a live **Stop & index** control to finish early and index everything collected so far.
 - **Two-Tier Priority Queue**: Crawls high-signal content pages and documents before repetitive `?id=` / `/news/` / `/blog/` pagination.
 - **Ingestion Hygiene**: Filters out HTTP `4xx`/`5xx` responses, soft-404 pages (`"page not found"`, `"web server is down"`), garbled low-alpha PDFs, sensitive PII filenames (`ssn`, `passport`, `payroll`, `student_records`, etc.), and timestamp-prefixed duplicate PDF uploads.
 
-### 2. Per-Website Isolation & Export (`store.py`)
+### 2. Per-Website SQLite Knowledge Base (`store.py`)
+- **Incremental re-crawls**: unchanged pages are skipped, changed pages are re-chunked, removed pages are deleted, and embeddings are reused for every chunk whose text did not change — refreshing a large site costs almost nothing.
+- **Fast search at any size**: SQLite FTS5 (porter stemming) replaces scoring every chunk in Python — ~180× faster on a 20,000-chunk site (3.8 s → 22 ms per question). Embeddings are stored as compact float32 BLOBs and searched with an in-memory cache (NumPy-accelerated when installed).
+- **Automatic upgrade**: existing `rags/*.db` files from older versions are migrated in place on first open (schema version in `PRAGMA user_version`).
 - **Per-Site SQLite Files**: Every website gets its own self-contained database under `rags/<website>.db` (e.g., `rags/hsm.edu.np.db`, with automatic suffixing if multiple bots target the same host) using SQLite `WAL` mode.
 - **Reusable Raw Exports**: Every crawl saves `rags/<website>_pages.jsonl` on disk automatically, and `GET /api/bots/{bot_id}/export` lets you download crawled data anytime in **JSONL**, **Markdown**, or **JSON**.
 
 ### 3. Chunking & Hybrid Local Retrieval (`store.py`)
+- **Section-aware chunks**: each chunk keeps its heading path (e.g. `Pricing › Everest Base Camp`), tiny sibling sections (pricing cards, short FAQs) are merged so a chunk always has context, and headings inside code blocks are ignored.
+- **Intent hints**: stop-word questions like "how much…", "where are you…", "when are you open…" are mapped to price / location / hours terms.
 - **Smart Chunking**: Splits on `#`–`######` headings with `1200`-char caps, `160`-char bounded overlap, single-line sentence splitting (for newline-free pages), short-section retention (`>= 12` chars), and cross-page boilerplate MD5 deduplication.
 - **100% Local Hybrid Search**:
   - Lightweight zero-dependency English suffix stemmer + universal domain synonyms (pricing, location, contact, services, hours, signup, policies) + per-bot custom **Aliases / Synonyms** (`alias = canonical term`).
@@ -80,10 +92,24 @@ flowchart LR
 
 ---
 
+### Database layout (`rags/<website>.db`)
+
+| Table | What it holds |
+|---|---|
+| `bots` | Bot settings, branding, status |
+| `pages` | One row per crawled document: URL, title, description, language, published date, content hash, word count, compressed full text |
+| `chunks` | Retrieval units linked to `pages`: position, heading path, text hash, float32 embedding + model name |
+| `chunks_fts` | FTS5 keyword index, kept in sync by triggers |
+| `crawl_runs` | Every crawl/refresh: new / changed / unchanged / removed pages, chunks embedded / reused, crawl report |
+| `questions` | Every visitor question with answer, sources, session, latency and 👍/👎 (full transcripts) |
+| `leads` | Visitor contact requests with session and page URL |
+
+---
+
 ## Quick Start
 
 ### Prerequisites
-- **Python 3.10+**
+- **Python 3.9+**
 - **[Ollama](https://ollama.com/)** (or any local OpenAI-compatible server such as LM Studio, llama.cpp, or vLLM)
 
 ### Option A: Install as a Python Package (Recommended)
@@ -139,8 +165,12 @@ docker run -p 8000:8000 -v $(pwd)/rags:/data/rags ragbuilder
 | `EMBED_MODEL` | unset (auto-detects or falls back to BM25 + char-3gram) | Local embedding model (e.g. `bge-m3`, `nomic-embed-text`) |
 | `RAGS_DIR` | `rags` | Directory where `<website>.db` and `<website>_pages.jsonl` are stored |
 | `ADMIN_KEY` | unset (open local mode) | Protects `/api/bots*` and `/api/server/*` via `X-Admin-Key` header |
-| `USE_PLAYWRIGHT` | unset | Set `1` to force Playwright fallback on thin HTML pages |
+| `USE_PLAYWRIGHT` | `auto` | `auto`: render JS-only pages when Playwright is installed · `1`: also render any thin page · `0`: never |
 | `ENFORCE_ORIGIN` | unset | Set `1` to lock bots with blank `allowed_origins` to their own domain |
+| `CRAWL_CONCURRENCY` | `4` | Parallel crawl workers (1–16); request starts are still rate-limited |
+| `BLOCK_PRIVATE_URLS` | unset | Set `1` on public servers to refuse crawling private / loopback addresses |
+| `TRUST_PROXY` | unset | Set `1` behind a reverse proxy so rate limits use `X-Forwarded-For` |
+| `CHAT_RATE_LIMIT` | `20` | Chat requests per minute per visitor IP |
 
 ---
 
@@ -159,7 +189,11 @@ docker run -p 8000:8000 -v $(pwd)/rags:/data/rags ragbuilder
 | **Chat & Widget** | `GET /api/widget/{id}` | Public live widget config |
 | | `POST /api/chat` | Grounded RAG + small-talk chat endpoint (rate-limited, origin-checked) |
 | | `POST /api/feedback`, `POST /api/leads` | Record 👍/👎 feedback and visitor leads |
-| **Analytics & Eval** | `GET /api/bots/{id}/analytics`, `/leads`, `/unanswered` | Metrics, leads, and unanswered gaps |
+| **Pages & Crawls** | `GET /api/bots/{id}/pages`, `/pages/{page_id}` | Indexed pages, and one page's text + chunks |
+| | `GET /api/bots/{id}/crawls` | Crawl history with per-run report |
+| | `POST /api/bots/{id}/reembed` | Embed chunks missing vectors (e.g. after installing an embedding model) |
+| **Analytics & Eval** | `GET /api/bots/{id}/analytics`, `/leads`, `/unanswered` | Metrics, top questions, leads, and unanswered gaps |
+| | `GET /api/bots/{id}/conversations` | Visitor sessions with full Q&A transcripts |
 | | `POST /api/bots/{id}/eval` | Local retrieval readiness benchmark (`Hit@5`, `MRR`, out-of-scope guard) |
 | **Server & Health** | `GET /api/health`, `POST /api/server/start\|stop\|model` | Check status, manage Ollama, and switch installed local models |
 
@@ -194,7 +228,23 @@ ragbuilder/
 │       ├── widget.js       # Shadow-DOM embeddable chat widget with feedback & lead capture
 │       └── logo.svg        # Transparent brutalist SVG logo
 ├── app.py / store.py / ... # Thin compatibility shims for `uvicorn app:app`
+├── tests/                  # pytest suite + a fixture website (run: pip install -e ".[dev]" && pytest)
 ├── docs/screenshots/       # UI screenshots used in README
 ├── setup.sh                # One-time setup script
 └── start.sh                # Startup launcher
 ```
+
+---
+
+## Development
+
+```bash
+pip install -e ".[dev]"
+pytest -q
+```
+
+The suite crawls a local fixture website (`tests/fixtures/site`) that contains duplicates, near-duplicates, `noindex` pages, a soft 404, `robots.txt` exclusions, crawler traps, JSON-LD FAQs, a pricing card grid, a `.docx` file and a JavaScript-only page, then checks extraction, indexing, incremental re-crawls, migration from old databases, and the HTTP API. CI runs it on Python 3.9–3.13.
+
+## License
+
+[MIT](LICENSE)
